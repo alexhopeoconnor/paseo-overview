@@ -32,17 +32,16 @@ settings.
 Each visible project uses its current icon and name; its actual workspaces,
 managed agents and known provider-native subagents branch beneath it. Membership
 follows Paseo IDs, not directory nesting or project names. Ownership routes avoid
-unrelated nodes and labels. Explicit parent delegation across workspaces or hosts
-has a separate dashed route, shown only when both endpoints are included. This
-can connect different projects, but messaging or project membership alone never
-creates a delegation link. See the [graph key](OVERVIEW.md) for the visual meanings.
+unrelated nodes and labels. Overview draws a dashed parent-delegation link across
+workspaces, hosts or projects when both endpoints are visible and it can route
+around intervening nodes and labels. See the [graph key](OVERVIEW.md) for the visual meanings.
 Activity produces bounded heartbeats, travelling pulses and short-lived text bubbles.
 
 Click a project or workspace to bring its graph or branch forward. Each agent's
 animal emoji is its node, assigned consistently from its host-qualified ID.
 Workspace-level agents use rounded tiles; subordinate agents use smaller diamond
 backings. Their identity stays the same when their title or status changes.
-A delegated agent stays in its owning workspace and has a separate link.
+A delegated agent stays in its owning workspace even when there is no clear path for its link.
 
 Selecting an agent opens a compact floating details card without resizing the
 graph. Its node, ancestors and ownership path receive a blue selection treatment,
@@ -329,7 +328,8 @@ is found; browser-only rendering changes do not add an unrelated device gate.
 - `client/communications.ts`, `activity.ts`, `assistant-preview.ts`, `event-preview.ts`, `bubbles.ts`, `status.ts`: bounded provenance, activity and previews.
 - `shared/hosts.ts`, `shared/model.ts`: host-qualified composition and freshness contracts.
 - `client/normalize.ts`: ownership and display model.
-- `client/layout.ts`, `geometry.ts`, `routing.ts`: branch layout and validated paths.
+- `client/layout.ts`, `geometry.ts`, `routing.ts`, `routing-scene.ts`: branch layout, collision checks and obstacle-aware route search.
+- `client/scene/delegation.ts`: delegation routes and attachment points across project depth changes.
 - `client/web.ts`, `client/scene/`: browser rendering and accessible overlays.
 - `index.server.ts`, `server/api.ts`, `shared/rpc.ts`: read-only host bridge.
 

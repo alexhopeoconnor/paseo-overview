@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { StableLayout, canvasNode, nodeCollisionBounds, parentMap, type SceneLayout } from "../client/layout";
 import { distance, rectsOverlap } from "../client/geometry";
-import { findOwnershipCrossings, findUnrelatedNodeIntersections } from "../client/routing";
+import { findOwnershipCrossings, findUnrelatedNodeIntersections, routeDelegation } from "../client/routing";
 import { inactiveGroupId } from "../client/collapse";
 import { graphMetrics } from "../client/scene/metrics";
 import { nodeAppearance } from "../client/appearance";
@@ -11,14 +11,14 @@ import { unassignedScopeId } from "../shared/presentation";
 const node = (id: string, workspaceId: string | null, parentId?: string, native = false, hostId = "host"): OverviewNode => ({
   id, hostId, workspaceId, parentId, managedAgentId: native ? parentId! : id, kind: native ? "provider-subagent" : "agent", label: id, state: native ? "working" : "idle", attention: false,
 });
-function model(projectCounts = [2, 1, 0], children = 0): OverviewModel {
+function model(projectCounts = [2, 1, 0], children = 0, childWorkspaceIndex = 0): OverviewModel {
   const workspaces = projectCounts.flatMap((count, project) => Array.from({ length: count }, (_, index) => ({
     id: `w${project}:${index}`, hostId: "host", projectId: `raw${project}`,
     projectDisplayId: `p${project}`, name: `Workspace ${project} ${index} with a readable title`, projectName: `Project ${project}`,
     agentIds: [] as string[],
   })));
   const nodes = workspaces.map(workspace => node(`a:${workspace.id}`, workspace.id));
-  if (workspaces[0]) for (let index = 0; index < children; index++) nodes.push(node(`native:${index}`, workspaces[0].id, nodes[0]!.id, true));
+  if (workspaces[childWorkspaceIndex]) for (let index = 0; index < children; index++) nodes.push(node(`native:${index}`, workspaces[childWorkspaceIndex]!.id, nodes[childWorkspaceIndex]!.id, true));
   return { hosts: [{ id: "host", label: "Host", connection: "connected", readiness: { projects: true, workspaces: true, agents: true }, freshness: "current" }],
     revision: 1, events: [], edges: [], nodes, workspaces,
     projects: projectCounts.map((_, index) => ({ id: `p${index}`, hostId: "host", projectId: `raw${index}`, name: `Project ${index}`,
@@ -80,6 +80,34 @@ describe("project-root layout", () => {
     expect(after.nodes.get(parent)!.controlBounds!.width).toBe(Math.ceil("Collapse 100".length * 6.25) + 18);
     expect(after.projects[0]!.edges).not.toBe(before.projects[0]!.edges);
     valid(after);
+  });
+  it("invalidates static delegation routes when an expanded control footprint changes", () => {
+    const value = model([1, 1, 1], 100, 1), parent = "a:w1:0";
+    value.nodes = value.nodes.map(item => item.kind === "provider-subagent" && item.id !== "native:99"
+      ? { ...item, state: "finished" as const } : item);
+    value.edges = [{ id: "delegation", source: "a:w0:0", target: "a:w2:0", kind: "delegation" }];
+    const engine = new StableLayout(text => text.length * 6.25);
+    const options = { groups: new Map([[inactiveGroupId(parent), "expanded" as const]]) };
+    const before = engine.update(value, 1400, 1000, null, options);
+    const updated = { ...value, nodes: value.nodes.map(item => item.id === "native:99"
+      ? { ...item, state: "finished" as const } : item) };
+    const after = engine.update(updated, 1400, 1000, null, options);
+    expect(after.nodes.get(parent)!.controlBounds!.width).toBeGreaterThan(before.nodes.get(parent)!.controlBounds!.width);
+    expect(after.projects.map(project => [project.id, project.position, project.scale]))
+      .toEqual(before.projects.map(project => [project.id, project.position, project.scale]));
+    expect(after.delegationEdges).not.toBe(before.delegationEdges);
+    const padding = Math.min(graphMetrics.viewportPadding, 1400 / 12, 1000 / 12);
+    const viewport = { x: padding, y: padding, width: 1400 - padding * 2, height: 1000 - padding * 2 };
+    const globalNodes = new Map(after.projects.flatMap(project => project.nodes.map(node => [node.id, canvasNode(node, project)] as const)));
+    const relationships = updated.edges.filter(edge => edge.kind === "delegation").sort((a, b) => a.id.localeCompare(b.id));
+    const expected = relationships.flatMap(edge => {
+      const source = globalNodes.get(after.memberToDisplay.get(edge.source) ?? edge.source);
+      const target = globalNodes.get(after.memberToDisplay.get(edge.target) ?? edge.target);
+      if (!source || !target || source.id === target.id) return [];
+      return [routeDelegation({ ...edge, source, target, viewport,
+        obstacles: [...globalNodes.values()].filter(node => node.id !== source.id && node.id !== target.id).map(node => node.bounds) })];
+    });
+    expect(after.delegationEdges.map(edge => edge.points)).toEqual(expected.map(edge => edge.points));
   });
   it("restores full-view framing after an inactive branch expands and collapses", () => {
     const engine = new StableLayout(), value = model([3, 2, 1, 0], 20);

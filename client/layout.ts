@@ -370,7 +370,13 @@ export class StableLayout {
     return definitions.map(project => {
       const signature = topologySignature(project, this.measureCollapseText);
       let cached = geometry.get(project.id);
-      if (!cached || cached.signature !== signature) { cached = { signature, value: localGeometry(project, this.measureCollapseText) }; geometry.set(project.id, cached); }
+      if (!cached || cached.signature !== signature) {
+        cached = { signature, value: localGeometry(project, this.measureCollapseText) };
+        geometry.set(project.id, cached);
+        // A remeasured control can grow at a fixed node position, so retain no
+        // static delegation geometry across any local footprint replacement.
+        this.delegationGeometry = undefined;
+      }
       const nodes = project.definitions.map(node => positioned(node, cached!.value.positions.get(node.id)!, cached!.value.controls.get(node.id)));
       return { id: project.id, name: project.name, iconUrl: project.iconUrl, background: project.background,
         position: { x: 0, y: 0 }, scale: 1, bounds: cached.value.bounds,

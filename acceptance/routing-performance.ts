@@ -137,11 +137,17 @@ function digest(value: unknown): string { return sha256(canonical(value)); }
 function percentile(ordered: readonly number[], fraction: number): number {
   return ordered.length ? ordered[Math.min(ordered.length - 1, Math.max(0, Math.ceil(ordered.length * fraction) - 1))]! : 0;
 }
+/** Conventional median: average the two middle samples for even counts. */
+function median(ordered: readonly number[]): number {
+  if (!ordered.length) return 0;
+  const middle = Math.floor(ordered.length / 2);
+  return ordered.length % 2 ? ordered[middle]! : (ordered[middle - 1]! + ordered[middle]!) / 2;
+}
 function statistics(values: readonly number[]): AnyRecord {
   const ordered = [...values].sort((a, b) => a - b);
   const count = ordered.length;
   return {
-    count, medianMs: percentile(ordered, 0.5), p95Ms: percentile(ordered, 0.95), maxMs: ordered[count - 1] ?? 0,
+    count, medianMs: median(ordered), p95Ms: percentile(ordered, 0.95), maxMs: ordered[count - 1] ?? 0,
     meanMs: count ? ordered.reduce((sum, value) => sum + value, 0) / count : 0, minMs: ordered[0] ?? 0,
   };
 }
@@ -189,13 +195,15 @@ function layoutInputs(item: AnyRecord): AnyRecord {
 }
 function planViewport(width: number, height: number): AnyRecord { return { x: 8, y: 8, width: width - 16, height: height - 16 }; }
 
-function eligibleDelegationCount(relationships: readonly AnyRecord[], memberToDisplay: ReadonlyMap<string, string>): number {
+function eligibleDelegationCount(relationships: readonly AnyRecord[], memberToDisplay: ReadonlyMap<string, string>, availableNodeIds: ReadonlySet<string>): number {
   let count = 0;
   for (const edge of relationships) {
     if (edge.kind !== "delegation") continue;
     const source = memberToDisplay.get(edge.source) ?? edge.source;
     const target = memberToDisplay.get(edge.target) ?? edge.target;
-    if (source && target && source !== target) count++;
+    // Mirror baselineDelegations: endpoints absent after mapping are not eligible routes.
+    if (!availableNodeIds.has(source) || !availableNodeIds.has(target) || source === target) continue;
+    count++;
   }
   return count;
 }
@@ -288,7 +296,8 @@ async function runScenario(options: {
   const layoutCases = options.fixture.layoutSequence.map(layoutInputs);
   const depthNames = options.fixture.depthCases.map((item: AnyRecord) => item.name as string);
   const layoutNames = options.fixture.layoutSequence.map((item: AnyRecord) => item.name as string);
-  const depthEligible = depthCases.map((input: AnyRecord) => eligibleDelegationCount(input.relationships, input.memberToDisplay));
+  const depthEligible = depthCases.map((input: AnyRecord) => eligibleDelegationCount(input.relationships, input.memberToDisplay,
+    new Set(input.projects.flatMap((project: AnyRecord) => project.nodes.map((node: AnyRecord) => node.id)))));
 
   const runDepth = (): { cases: CaseTiming[]; aggregateMs: number } => {
     const cases: CaseTiming[] = depthCases.map((input: AnyRecord, index: number) => {
@@ -317,7 +326,8 @@ async function runScenario(options: {
       const planStart = performance.now();
       const plan = planDepthDelegations(layout.projects, input.model.edges, layout.memberToDisplay, planViewport(options.fixture.layoutSequence[index].width, options.fixture.layoutSequence[index].height));
       const planMs = performance.now() - planStart;
-      const planEvidence = planSemantic(plan, eligibleDelegationCount(input.model.edges, layout.memberToDisplay));
+      const planEvidence = planSemantic(plan, eligibleDelegationCount(input.model.edges, layout.memberToDisplay,
+        new Set(layout.nodes.keys())));
       const layoutDigest = digest(layoutProjection(layout));
       return { name: layoutNames[index], updateMs, planMs, totalMs: updateMs + planMs,
         projects: layout.projects.length, nodes: layout.nodes.size, layoutDigest, planDigest: planEvidence.digest,
@@ -339,11 +349,15 @@ async function runScenario(options: {
     const base = layoutInputs(item);
     const width = item.width, height = item.height;
     const projectionDigest = (layout: AnyRecord): string => digest(layoutProjection(layout));
+    const planInputDigest = (layout: AnyRecord): string => digest({
+      layout: layoutProjection(layout), edges: base.model.edges,
+      memberToDisplay: [...layout.memberToDisplay].sort((a: any, b: any) => a[0].localeCompare(b[0])),
+    });
     const seed = () => {
       const engine = makeEngine();
       const start = performance.now();
       const layout = engine.update(base.model, width, height, null, base.options);
-      return { engine, layout, seedMs: performance.now() - start, digest: projectionDigest(layout) };
+      return { engine, layout, seedMs: performance.now() - start, digest: projectionDigest(layout), planDigest: planInputDigest(layout) };
     };
     const update = (engine: AnyRecord, model: AnyRecord, nextWidth: number, nextHeight: number, nextOptions: AnyRecord) => {
       const start = performance.now();
@@ -354,7 +368,8 @@ async function runScenario(options: {
       const start = performance.now();
       const value = planDepthDelegations(layout.projects, base.model.edges, layout.memberToDisplay, planViewport(planWidth, planHeight));
       const ms = performance.now() - start;
-      const evidence = planSemantic(value, eligibleDelegationCount(base.model.edges, layout.memberToDisplay));
+      const evidence = planSemantic(value, eligibleDelegationCount(base.model.edges, layout.memberToDisplay,
+        new Set(layout.nodes.keys())));
       return { ms, routeCount: evidence.routeCount, eligibleDelegations: evidence.eligibleDelegations,
         unavailableDelegations: evidence.unavailableDelegations, returnedUnroutableRoutes: evidence.returnedUnroutableRoutes,
         fraction: evidence.fraction, digest: evidence.digest };
@@ -368,6 +383,7 @@ async function runScenario(options: {
     // skipped and reported as skipped rather than presented as measured work.
     const metadataSeed = seed();
     const metadataCases: AnyRecord[] = [];
+    let previousPlanInputDigest = metadataSeed.planDigest;
     for (let sample = 0; sample < 1 + options.warmup + options.repetitions; sample++) {
       const model = JSON.parse(JSON.stringify(base.model));
       for (const host of model.hosts ?? []) if (host.freshness !== undefined) host.freshness = sample % 2 ? "current" : "stale";
@@ -378,8 +394,21 @@ async function runScenario(options: {
       }
       const result = update(metadataSeed.engine, model, width, height, base.options);
       const layoutDigest = projectionDigest(result.layout);
-      metadataCases.push({ sample, phase: phase(sample), updateMs: result.ms, layoutDigest, sameAsSeed: layoutDigest === metadataSeed.digest,
-        plan: { skipped: true, reason: "metadata-only; layout geometry and plan inputs unchanged" } });
+      const planInputs = planInputDigest(result.layout);
+      const sameAsSeed = layoutDigest === metadataSeed.digest;
+      const sameAsPreviousPlanInputs = planInputs === previousPlanInputDigest;
+      let planEvidence: AnyRecord;
+      if (sameAsPreviousPlanInputs) {
+        planEvidence = { skipped: true, reason: "metadata-only; plan inputs unchanged from previous retained update" };
+      } else {
+        const planned = plan(result.layout, width, height);
+        planEvidence = { skipped: false, ms: planned.ms, routeCount: planned.routeCount,
+          eligibleDelegations: planned.eligibleDelegations, unavailableDelegations: planned.unavailableDelegations,
+          returnedUnroutableRoutes: planned.returnedUnroutableRoutes, fraction: planned.fraction, digest: planned.digest };
+      }
+      metadataCases.push({ sample, phase: phase(sample), updateMs: result.ms, layoutDigest, sameAsSeed,
+        sameAsPreviousPlanInputs, plan: planEvidence });
+      previousPlanInputDigest = planInputs;
     }
     const metadataMeasured = measured(metadataCases);
 
@@ -443,18 +472,22 @@ async function runScenario(options: {
         first: groupCases[0], expand: summarize("expand"), collapse: summarize("collapse") };
     }
 
+    const metadataPlans = metadataMeasured.filter(value => !value.plan.skipped).map(value => value.plan.ms);
+    const metadataPlanSkipped = metadataPlans.length === 0;
     return {
       settledCase: item.name, opening: item.opening, width, height,
       seed: { metadataMs: metadataSeed.seedMs, resizeMs: resizeSeed.seedMs, groupMs: groupSeed.seedMs },
       samples: options.repetitions, warmup: options.warmup,
       metadata: { samples: metadataMeasured.length, warmup: options.warmup, first: metadataCases[0], cases: metadataMeasured,
-        stats: { update: statistics(metadataMeasured.map(value => value.updateMs)) },
+        stats: { update: statistics(metadataMeasured.map(value => value.updateMs)), plan: statistics(metadataPlans) },
         geometryUnchanged: metadataMeasured.every(value => value.sameAsSeed),
-        planSkipped: true, planReason: "metadata-only; layout geometry and plan inputs unchanged" },
+        planSkipped: metadataPlanSkipped,
+        planReason: metadataPlanSkipped ? "metadata-only; plan inputs unchanged from previous retained update"
+          : "measured for samples whose plan inputs changed" },
       resize: { samples: measured(resizeCases).length, warmup: options.warmup, first: resizeCases[0],
         outward: resizeEvidence("outward"), restore: resizeEvidence("restore") },
       group: groupEvidence,
-      note: "Seeded retained-engine diagnostics; setup is untimed and excluded from the primary aggregate. First changes are separate evidence; one discarded warm-up and the requested measured samples follow. Every true geometry change includes its required planDepthDelegations work; metadata-only samples assert unchanged layout inputs and report the plan as skipped.",
+      note: "Seeded retained-engine diagnostics; setup is untimed and excluded from the primary aggregate. First changes are separate evidence; one discarded warm-up and the requested measured samples follow. Every true geometry change includes its required planDepthDelegations work; metadata-only samples assert unchanged layout inputs relative to the previous retained update and report the plan as skipped; returning to an earlier geometry is still a plan-input change.",
     };
   };
 
@@ -470,7 +503,7 @@ async function runScenario(options: {
     const cases = depthNames.map((name: string, index: number) => {
       const semantics = caseSemantics[index]!, first = semantics[0]!;
       const stable = semantics.every(item => item.digest === first.digest);
-      return { name, weight: 1, coldMs: cold.cases[index]!.ms, stats: statistics(caseRounds[index]!),
+      return { name, weight: 1, coldMs: cold.cases[index]!.ms, samplesMs: caseRounds[index], stats: statistics(caseRounds[index]!),
         semantic: { projectCount: first.projectCount, routeCount: first.routeCount, eligibleDelegations: first.eligibleDelegations,
           routableDelegations: first.routableDelegations, unavailableDelegations: first.unavailableDelegations,
           returnedUnroutableRoutes: first.returnedUnroutableRoutes, membership: first.membership, delegation: first.delegation,
@@ -510,6 +543,7 @@ async function runScenario(options: {
     const semantics = caseSemantics[index]!, first = semantics[0]!;
     const stable = semantics.every(item => item.layout === first.layout && item.plan === first.plan);
     return { name, coldMs: cold.cases[index]!.totalMs, coldUpdateMs: cold.cases[index]!.updateMs, coldPlanMs: cold.cases[index]!.planMs,
+      samplesMs: caseRounds[index],
       stats: { update: statistics(caseRounds[index]!.update), plan: statistics(caseRounds[index]!.plan), total: statistics(caseRounds[index]!.total) },
       semantic: first, semanticStable: stable };
   });
@@ -592,20 +626,33 @@ async function main(): Promise<void> {
   if (!existsSync(tsx)) fail(`tsx CLI is unavailable: ${tsx}. Pass --tsx or --dependency-root.`);
   mkdirSync(outputDir, { recursive: true });
   const esbuild = loadEsbuild(esbuildPath);
-  const built = buildImplementation({ source, outputDir, esbuild, dependencyRoot });
   const sourceSha256 = hashTree(source), fixtureSha256 = hashFile(fixturePath), harnessSha256 = hashFile(HARNESS_PATH);
+  const built = buildImplementation({ source, outputDir, esbuild, dependencyRoot });
   const tempDir = join(outputDir, `.routing-performance-${process.pid}`);
+  const retainedCategoryDir = join(outputDir, "categories");
   mkdirSync(tempDir, { recursive: true });
+  mkdirSync(retainedCategoryDir, { recursive: true });
   const environmentStart = { loadAverage: loadavg() };
   try {
     const results: Record<string, ScenarioResult> = {};
+    const categoryResults: Record<string, { path: string; sha256: string; bytes: number }> = {};
     for (const scenario of SCENARIOS) {
       const resultPath = join(tempDir, `${scenario}.json`);
       console.error(`[routing-performance] ${label}: starting ${scenario}`);
       results[scenario] = runChildScenario({ scenario, tsx, source, fixture: fixturePath, fixtureSha: fixtureSha256, output: outputFile, label,
         repetitions, warmup, reservation, implementation: built.bundlePath, implementationSha: built.bundleSha256, result: resultPath });
+      const resultBytes = readFileSync(resultPath);
+      const retainedCategoryPath = join(retainedCategoryDir, `${scenario}.json`);
+      writeFileSync(retainedCategoryPath, resultBytes);
+      categoryResults[scenario] = { path: retainedCategoryPath, sha256: sha256(resultBytes), bytes: resultBytes.length };
       console.error(`[routing-performance] ${label}: finished ${scenario}`);
-      writeJson(`${outputFile}.partial.json`, { status: "partial", label, completed: Object.keys(results), results });
+      writeJson(`${outputFile}.partial.json`, { status: "partial", label, completed: Object.keys(results), results, categoryResults });
+    }
+    const afterSource = hashTree(source), afterFixture = hashFile(fixturePath);
+    const afterHarness = hashFile(HARNESS_PATH), afterImplementation = hashFile(built.bundlePath);
+    if (afterSource !== sourceSha256 || afterFixture !== fixtureSha256 ||
+      afterHarness !== harnessSha256 || afterImplementation !== built.bundleSha256) {
+      fail("Source, fixture, harness or implementation bytes changed during measurement");
     }
     const outputValue = {
       schemaVersion: 1,
@@ -619,6 +666,7 @@ async function main(): Promise<void> {
         weights: Object.fromEntries(fixture.depthCases.map((item: AnyRecord) => [item.name, 1])) },
       harness: { path: HARNESS_PATH, sha256: harnessSha256 },
       implementation: { bundle: built.bundlePath, sha256: built.bundleSha256 },
+      categories: categoryResults,
       dependency: dependencyEvidence(dependencyRoot, esbuild.version ?? "unknown"),
       settings: { repetitions, warmup, reservation, measure: "text.length * 7", planViewport: "8px inset",
         cold: "each cold category runs in its own fresh child process before its warm-up",

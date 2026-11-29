@@ -21,7 +21,7 @@ Actual workspaces, agents and available subagents branch beneath it.
 | Graph element | Meaning |
 | --- | --- |
 | Pale solid branches | Project, workspace and agent ownership. |
-| Dashed connections | Explicit parent delegation across workspaces or hosts, including between projects. Both endpoints must be visible. |
+| Dashed connections | Explicit parent delegation across workspaces or hosts, including between projects. The graph draws a link when both endpoints are visible and a clear path is available. |
 | Solid directional arrows | Recently observed agent communication, normally green, pointing from sender to recipient. Opposing messages can show arrows in both directions. |
 | Highlighted branches | The selected or hovered item's ownership path. |
 | Branch pulses and nearby bubbles | Fresh observed activity and bounded previews. |

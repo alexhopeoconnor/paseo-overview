@@ -71,24 +71,24 @@ async function capturedReplay(browser, fixturePath, errors) {
       }
       assert.ok(stages.at(-1).nodes > 0, 'Captured final stage renders nodes');
       assert.deepEqual(await tab.evaluate(() => window.overviewTest.state.errors), []);
-      const presentationMs = Date.now() - start;
+      const openingThroughTwoFramesMs = Date.now() - start;
       await tab.screenshot({ path: `${output}/captured-${label}.png` });
       const lastInputToScreenshotMs = Date.now() - lastInputStart;
-      tab.replayEvidence = { label, presentationMs, lastInputToScreenshotMs, stages };
+      tab.replayEvidence = { label, openingThroughTwoFramesMs, lastInputToScreenshotMs, stages };
     }
     const first = opened[0];
     const visibilityBefore = await first.evaluate(() => document.visibilityState);
     const focusStart = Date.now();
     await first.bringToFront();
     await settle(first);
-    const focusReturnMs = Date.now() - focusStart;
+    const focusAndTwoFramesMs = Date.now() - focusStart;
     const visibilityAfter = await first.evaluate(() => document.visibilityState);
     // This invokes the renderer API explicitly; it does not simulate an OS minimize.
     await first.evaluate(() => window.overviewTest.visibility(false));
     const fixtureStart = Date.now();
     await first.evaluate(() => window.overviewTest.visibility(true));
     await settle(first);
-    const fixtureVisibleReturnMs = Date.now() - fixtureStart;
+    const fixtureSetVisibleAndTwoFramesMs = Date.now() - fixtureStart;
     assert.ok(await first.locator('[data-overview-id]').count() > 0);
     assert.deepEqual(await first.evaluate(() => window.overviewTest.state.errors), []);
     const interactions = {};
@@ -135,16 +135,20 @@ async function capturedReplay(browser, fixturePath, errors) {
     const endpoint = model.edges.find(edge => edge.kind === 'delegation' && model.nodes.some(item => item.id === edge.source))?.source;
     if (endpoint) {
       const before = await first.evaluate(() => window.overviewTest.delegationEvidence());
+      assert.ok(before.length > 0, 'Captured scene exposes visible delegation lines before activity');
+      assert.ok(before.every(line => line.matched), 'Visible delegation lines match overlay routes before activity');
       assert.equal(await first.evaluate(id => { window.overviewTest.motion(true); return window.overviewTest.capturedActivity(id); }, endpoint), true);
       await first.waitForTimeout(1400);
       const after = await first.evaluate(() => window.overviewTest.delegationEvidence());
+      assert.ok(after.length > 0, 'Captured scene exposes visible delegation lines after activity');
       assert.ok(after.every(line => line.matched), 'Visible delegation lines match overlay routes after activity');
       interactions.delegations = { before: before.length, after: after.length,
-        changed: JSON.stringify(before.map(line => line.points)) !== JSON.stringify(after.map(line => line.points)) };
+        lineGeometryChanged: JSON.stringify(before.map(line => line.points)) !== JSON.stringify(after.map(line => line.points)),
+        limitation: 'An unchanged line does not verify moving attachment behavior.' };
     } else interactions.delegations = 'No delegation source in captured final model';
     assert.deepEqual(await first.evaluate(() => window.overviewTest.state.errors), []);
-    return { openings: opened.map(tab => tab.replayEvidence), focusReturnMs, visibilityBefore, visibilityAfter, interactions,
-      fixtureVisibleReturnMs, limitation: 'Independent headless Chromium page contexts with SwiftShader; explicit setVisible is not browser hiding or minimization.' };
+    return { openings: opened.map(tab => tab.replayEvidence), focusAndTwoFramesMs, visibilityBefore, visibilityAfter, interactions,
+      fixtureSetVisibleAndTwoFramesMs, limitation: 'Independent headless Chromium page contexts with SwiftShader. Opening and focus timings include harness scheduling and are not full app hydration or input-response measurements. Screenshot timing is an upper bound. Explicit setVisible is not browser hiding or minimization.' };
   } finally {
     for (const tab of opened) await tab.close();
   }

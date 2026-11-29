@@ -88,6 +88,10 @@ messages and IDs are synthetic; do not copy real chat or roster data here.
   Its `multi-host.cjs` helper starts a second isolated daemon from that same
   package, with no Overview installation, and checks borrowed remote reads,
   host/project menus, correct-host chat navigation and offline retention.
+  The fixture adjusts directory pages and rosters in text WebSocket messages
+  and forwards binary frames intact. Its delayed-roster restore check dispatches
+  a synthetic visibility event. An actual tab-hide or minimise measurement needs
+  an observed browser visibility transition.
   Light-mode movement must change enough composited pixels with a meaningful
   contrast delta; merely changing a few pixel values is insufficient.
   Structured provenance is sent through the real client/daemon path and must
@@ -111,8 +115,8 @@ repeat native interaction or paired-phone acceptance when native behaviour chang
 or a native regression is found. Run focused unit tests while editing and let the
 artifact builder perform its final declared checks. Repeat affected checks after
 fixes rather than rerunning every runner after documentation or lock-only edits.
-The runners do not expose scenario selectors. Select the relevant runner, not an
-invented subset flag. For an Overview-only release, accept the candidate against
+Select the relevant browser or native runner for the behaviour under test.
+For an Overview-only release, accept the candidate against
 the selected current host package. Testing another host release is necessary
 only when that compatibility is part of the release promise; two instances of the
 current package can establish cross-host identity behavior. Retain the previous
@@ -124,8 +128,9 @@ bubbles and details remain readable. Use the normal workstation browser for
 hardware frame-time, draw-call and pointer-response conclusions.
 
 Use the existing pinned build environment. Set `OVERVIEW_FORK_CHECKOUT` to its
-prepared Paseo source with installed build dependencies, `OVERVIEW_SOURCE` to this
-checkout, and `OVERVIEW_BROWSER_CACHE` to its Playwright cache. Evidence goes in
+prepared Paseo source with installed build dependencies, `OVERVIEW_SOURCE` to the
+plugin checkout with its locked dependencies installed, and `OVERVIEW_BROWSER_CACHE`
+to the matching Playwright cache. Evidence goes in
 `/tmp/overview-010` in this example:
 
 ```bash
@@ -138,7 +143,7 @@ docker run --rm --init --user 1000:1000 --network none --shm-size 2g \
   --mount "type=bind,src=$OVERVIEW_SOURCE,dst=/plugin,readonly" \
   --mount type=bind,src=/tmp/overview-010,dst=/out \
   --mount type=bind,src=/usr/share/fonts,dst=/usr/share/fonts,readonly \
-  --env XDG_CACHE_HOME=/tmp/cache \
+  --env XDG_CACHE_HOME=/tmp/cache --env PLAYWRIGHT_BROWSERS_PATH=/cache/playwright \
   "$overview_check_image" \
   node /plugin/acceptance/renderer.cjs
 ```
@@ -204,7 +209,7 @@ docker run --rm --init --user "$(id -u):$(id -g)" --network none --shm-size 2g \
   --env OVERVIEW_EXPECT_CHAT_PREVIEW_SETTINGS=required \
   --mount "type=bind,src=$overview_output,dst=/out" \
   --mount type=bind,src=/usr/share/fonts,dst=/usr/share/fonts,readonly \
-  --env XDG_CACHE_HOME=/tmp/cache \
+  --env XDG_CACHE_HOME=/tmp/cache --env PLAYWRIGHT_BROWSERS_PATH=/cache/playwright \
   "$overview_check_image" \
   bash /plugin-source/acceptance/package-container.sh
 ```
@@ -260,8 +265,10 @@ paths, icons and daemon identities do not belong in the retained fixture. Captur
 instrumentation belongs in a task-owned browser or fixture bundle, not in the
 production renderer, and is excluded from timed runs.
 
-Run the same harness and fixture against both sources with the same pinned
-dependencies. Keep all results outside Git:
+Export each revision with `git archive` into a separate empty directory.
+Mount the snapshots at `/baseline` and `/candidate` and the checkout containing
+the harness at `/plugin`. Use the same fixture and prepared dependencies for both
+commands. Keep all results outside Git.
 
 ```bash
 node --import /fork/node_modules/tsx/dist/loader.mjs \
@@ -280,7 +287,9 @@ node --import /fork/node_modules/tsx/dist/loader.mjs \
 ```
 
 Use separate output directories for every source and run so generated bundles
-remain available with the hashes recorded in their results. Verify a bundle's
+and the raw `categories/*.json` files remain available with the hashes recorded
+in the combined result. Each warm depth and layout case includes its timing samples.
+Verify a bundle's
 hash before consuming it in a later profile; a generic output path may have been
 overwritten by another invocation.
 
@@ -292,7 +301,8 @@ fixture, harness and dependency identities alongside the runtime and environment
 
 Keep fresh-process cold results separate from warmed results. Each cold category
 starts in a separate process. Warm measurements use one warm-up followed by ten
-measured repetitions and report median, p95 and maximum. The primary aggregate is
+measured repetitions. For an even sample count, average the two middle values
+for the median. Use nearest rank for p95 (the maximum for ten samples). The primary aggregate is
 the sum of full depth-delegation planning times
 for the fixed captured progression. Raw route-query timings are diagnostics and
 are not added again to that aggregate. A layout batch includes layout and any
@@ -335,3 +345,24 @@ Headless software rendering and Node algorithm timings do not establish hardware
 Firefox performance. Keep affected-Firefox acceptance and the transient green
 background explicitly pending when they have not been observed. Bind final
 evidence to the signed source, prepared plugin payload and exact host package.
+
+### Reference measurements
+
+The captured six-state sequence compares baseline `c6e4d31` with routing
+candidate `524c71a`. The values below are warm medians across ten rounds on
+the reference workstation. The original runner used the lower middle sample;
+these figures use the two middle samples from the saved round totals.
+
+| Six-state aggregate | Baseline | Candidate | Reduction |
+| --- | ---: | ---: | ---: |
+| Depth-delegation planning | 98.70 s | 7.72 s | 92.18% |
+| Layout and planning with a fresh layout per state | 112.66 s | 10.67 s | 90.53% |
+| Layout and planning with reuse within each opening | 127.37 s | 10.58 s | 91.69% |
+
+The six states had 12 eligible delegation relationships apiece. Both versions
+found paths for 4, 7, 5, 7, 4 and 5 respectively, with identical route geometry
+and depth ranges. The largest opening batch still took 5.34 s and a retained
+group expansion took 5.92 s. Profiles put most remaining CPU time in the
+visibility search around obstacles. These Node measurements describe the
+captured workload. The reported Firefox freeze and transient green background
+still need verification in the affected window.
