@@ -78,6 +78,7 @@ describe("project-root layout", () => {
     expect([...after.nodes.keys()]).toEqual([...before.nodes.keys()]);
     expect(after.nodes.get(parent)!.controlBounds!.width).toBeGreaterThan(before.nodes.get(parent)!.controlBounds!.width);
     expect(after.nodes.get(parent)!.controlBounds!.width).toBe(Math.ceil("Collapse 100".length * 6.25) + 18);
+    expect(after.projects[0]!.edges).not.toBe(before.projects[0]!.edges);
     valid(after);
   });
   it("restores full-view framing after an inactive branch expands and collapses", () => {

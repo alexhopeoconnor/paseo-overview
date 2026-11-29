@@ -2,6 +2,7 @@ import type { OverviewEdge } from "../../shared/model";
 import { centre, distance, inflateRect, pointInRect, segmentIntersectsRect, unionRects, type Point, type Rect } from "../geometry";
 import type { ProjectLayout } from "../layout";
 import { routeBetweenPoints, routeDelegation, type RoutedEdge, type RouteNode } from "../routing";
+import { prepareRoutingScene, type PreparedRoutingScene } from "../routing-scene";
 import { depthTransform, projectDepthRanges, sweptBounds, transformRouteNode, type DepthRange, type MovingRouteNode } from "./depth";
 
 type Side = "left" | "right" | "top" | "bottom";
@@ -68,23 +69,38 @@ function makeRoute(edge: Pick<OverviewEdge, "id" | "source" | "target">, points:
     length: points.slice(1).reduce((sum, point, index) => sum + distance(points[index]!, point), 0) };
 }
 
-/** The expensive corridor search runs only when the conservative envelope changes. */
-export function cacheMovingDelegation(edge: Pick<OverviewEdge, "id" | "source" | "target">,
-  nodes: ReadonlyMap<string, MovingRouteNode>, viewport: Rect): CachedDelegation | undefined {
+interface MovingObstacle { id: string; rect: Rect }
+
+function movingObstacles(nodes: ReadonlyMap<string, MovingRouteNode>): MovingObstacle[] {
+  return [...nodes].map(([id, node]) => ({ id, rect: inflateRect(sweptBounds(node), 5) }));
+}
+
+function cachedMovingDelegation(edge: Pick<OverviewEdge, "id" | "source" | "target">,
+  nodes: ReadonlyMap<string, MovingRouteNode>, viewport: Rect, obstacles: readonly MovingObstacle[],
+  prepared?: PreparedRoutingScene): CachedDelegation | undefined {
   const source = nodes.get(edge.source), target = nodes.get(edge.target);
   if (!source || !target) return undefined;
-  const obstacles = [...nodes].map(([id, node]) => ({ id, rect: inflateRect(sweptBounds(node), 5) }));
   const sourcePorts = ports(source, obstacles.filter(item => item.id !== edge.source).map(item => item.rect), viewport);
   const targetPorts = ports(target, obstacles.filter(item => item.id !== edge.target).map(item => item.rect), viewport);
   const pairs = sourcePorts.flatMap(a => targetPorts.map(b => ({ a, b })))
     .sort((a, b) => distance(a.a.point, a.b.point) - distance(b.a.point, b.b.point));
+  const obstacleRects = prepared ? undefined : obstacles.map(item => item.rect);
   for (const { a, b } of pairs) {
-    const spine = routeBetweenPoints(a.point, b.point, obstacles.map(item => item.rect), viewport);
+    const spine = prepared ? prepared.route(a.point, b.point) : routeBetweenPoints(a.point, b.point, obstacleRects!, viewport);
     if (!spine) continue;
     return { route: makeRoute(edge, [attachment(source.min.body, a.side), ...spine, attachment(target.min.body, b.side)]),
       sourceSide: a.side, targetSide: b.side };
   }
   return undefined;
+}
+
+/**
+ * The expensive corridor search runs only when the conservative envelope changes.
+ * `prepared` must snapshot the obstacles from `movingObstacles(nodes)` and `viewport`.
+ */
+export function cacheMovingDelegation(edge: Pick<OverviewEdge, "id" | "source" | "target">,
+  nodes: ReadonlyMap<string, MovingRouteNode>, viewport: Rect, prepared?: PreparedRoutingScene): CachedDelegation | undefined {
+  return cachedMovingDelegation(edge, nodes, viewport, movingObstacles(nodes), prepared);
 }
 
 /** Mutates only attachment points and length; the cached spine and segment count stay fixed. */
@@ -195,11 +211,13 @@ export function planDepthDelegations(projects: readonly ProjectLayout[], relatio
   let affected = new Set<string>();
   for (let step = 0; step <= RETENTION_STEPS.length; step++) {
     const nodes = routeNodes(projects, ranges);
+    const obstacles = movingObstacles(nodes);
+    const prepared = prepareRoutingScene(obstacles.map(item => item.rect), viewport, { incomingPrecheck: false });
     routes = new Map();
     affected = new Set();
     let failed = false;
     for (const candidate of ordered) {
-      const cached = cacheMovingDelegation(candidate.route, nodes, viewport);
+      const cached = cachedMovingDelegation(candidate.route, nodes, viewport, obstacles, prepared);
       if (cached) { routes.set(cached.route.id, cached); continue; }
       failed = true;
       for (const id of obstructingProjects(candidate.route, idealEnvelopes, projectByNode)) affected.add(id);
@@ -223,10 +241,12 @@ export function planDepthDelegations(projects: readonly ProjectLayout[], relatio
   neutralise(neutral);
   for (let pass = 0; pass <= projects.length; pass++) {
     const nodes = routeNodes(projects, ranges);
+    const obstacles = movingObstacles(nodes);
+    const prepared = prepareRoutingScene(obstacles.map(item => item.rect), viewport, { incomingPrecheck: false });
     routes = new Map();
     const fallbacks: CachedDelegation[] = [];
     for (const candidate of ordered) {
-      const cached = cacheMovingDelegation(candidate.route, nodes, viewport);
+      const cached = cachedMovingDelegation(candidate.route, nodes, viewport, obstacles, prepared);
       if (cached) routes.set(cached.route.id, cached);
       else { fallbacks.push(candidate); routes.set(candidate.route.id, candidate); }
     }

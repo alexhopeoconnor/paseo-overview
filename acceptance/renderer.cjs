@@ -35,6 +35,121 @@ function checkRepresentation(nodes) {
   for (const id of ['n0', 'n1', 'n2', 'n6']) assert.ok(nodes.some(item => item.id === id), `${id} must stay visible`);
 }
 
+// Optional captured-scale replay. The model is sanitized by the fixture owner;
+// timings here are browser diagnostics, not hardware or actual Firefox evidence.
+async function capturedReplay(browser, fixturePath, errors) {
+  const fixture = JSON.parse(await fs.readFile(fixturePath, 'utf8'));
+  assert.equal(fixture.schemaVersion, 1);
+  assert.ok(Array.isArray(fixture.layoutSequence) && fixture.layoutSequence.length > 0);
+  const html = '<!doctype html><html><style>*{box-sizing:border-box}html,body{margin:0;height:100%;background:#f7f8fb;font-family:Arial,sans-serif}header{height:56px}#graph{position:relative;width:100%;height:calc(100vh - 56px)}</style><header>Sanitised captured workload</header><main id="graph"></main></html>';
+  const opened = [];
+  try {
+    for (const label of ['first', 'second']) {
+      const sequence = fixture.layoutSequence.filter(stage => stage.opening === label);
+      assert.ok(sequence.length > 0, `Captured ${label} opening has stages`);
+      const first = sequence[0];
+      const tab = await browser.newPage({ viewport: { width: first.width, height: first.height + 56 } });
+      opened.push(tab);
+      tab.on('pageerror', error => errors.push(error.message));
+      const start = Date.now();
+      await tab.setContent(html);
+      await tab.addScriptTag({ path: `${output}/renderer.js` });
+      await tab.evaluate(() => window.overviewTest.motion(false));
+      const stages = [];
+      let lastInputStart = start;
+      for (const stage of sequence) {
+        assert.ok(stage.model && Number.isFinite(stage.width) && Number.isFinite(stage.height));
+        await tab.setViewportSize({ width: stage.width, height: stage.height + 56 });
+        lastInputStart = Date.now();
+        const updateMs = await tab.evaluate(({ model, name, options }) => {
+          const start = performance.now();
+          window.overviewTest.loadCaptured(model, name, options);
+          return performance.now() - start;
+        }, stage);
+        await settle(tab);
+        stages.push({ name: stage.name, updateMs, nodes: await tab.locator('[data-overview-id]').count() });
+      }
+      assert.ok(stages.at(-1).nodes > 0, 'Captured final stage renders nodes');
+      assert.deepEqual(await tab.evaluate(() => window.overviewTest.state.errors), []);
+      const presentationMs = Date.now() - start;
+      await tab.screenshot({ path: `${output}/captured-${label}.png` });
+      const lastInputToScreenshotMs = Date.now() - lastInputStart;
+      tab.replayEvidence = { label, presentationMs, lastInputToScreenshotMs, stages };
+    }
+    const first = opened[0];
+    const visibilityBefore = await first.evaluate(() => document.visibilityState);
+    const focusStart = Date.now();
+    await first.bringToFront();
+    await settle(first);
+    const focusReturnMs = Date.now() - focusStart;
+    const visibilityAfter = await first.evaluate(() => document.visibilityState);
+    // This invokes the renderer API explicitly; it does not simulate an OS minimize.
+    await first.evaluate(() => window.overviewTest.visibility(false));
+    const fixtureStart = Date.now();
+    await first.evaluate(() => window.overviewTest.visibility(true));
+    await settle(first);
+    const fixtureVisibleReturnMs = Date.now() - fixtureStart;
+    assert.ok(await first.locator('[data-overview-id]').count() > 0);
+    assert.deepEqual(await first.evaluate(() => window.overviewTest.state.errors), []);
+    const interactions = {};
+    const agent = first.locator('[data-overview-kind="agent"], [data-overview-kind="provider-subagent"]').first();
+    if (await agent.count()) {
+      const id = await agent.getAttribute('data-overview-id');
+      const inputStart = Date.now();
+      await agent.click();
+      await settle(first);
+      interactions.pointerSelectionMs = Date.now() - inputStart;
+      assert.equal(await first.evaluate(() => window.overviewTest.state.selected), id);
+      await first.screenshot({ path: `${output}/captured-selected.png` });
+    } else interactions.selection = 'No selectable agent in captured final model';
+    const group = first.locator('[data-overview-kind="completed-group"]').first();
+    if (await group.count()) {
+      const id = await group.getAttribute('data-overview-id');
+      const members = JSON.parse(await group.getAttribute('data-overview-members') || '[]');
+      await group.click(); await settle(first);
+      assert.ok(members.length > 1);
+      for (const member of members) assert.equal(await node(first, member).count(), 1);
+      const collapse = first.locator(`[data-overview-collapse="${id}"]`);
+      await collapse.click(); await settle(first);
+      assert.equal(await node(first, id).count(), 1);
+      interactions.groupMembers = members.length;
+    } else interactions.group = 'No collapsed group in captured final model';
+    const model = fixture.layoutSequence.filter(stage => stage.opening === 'first').at(-1).model;
+    const projectId = model.projects[0]?.id;
+    if (projectId) {
+      await first.evaluate(id => window.overviewTest.filter([id]), projectId); await settle(first);
+      assert.deepEqual((await first.evaluate(() => window.overviewTest.filterEvidence())).visible, [projectId]);
+      await first.evaluate(() => window.overviewTest.filter(null)); await settle(first);
+      interactions.filter = 'single project and restore';
+    }
+    const priorViewport = first.viewportSize();
+    await first.setViewportSize({ width: Math.max(640, priorViewport.width - 200), height: Math.max(500, priorViewport.height - 100) });
+    await settle(first);
+    assert.ok(await first.locator('[data-overview-kind="project"]').count() > 0);
+    await first.screenshot({ path: `${output}/captured-resized.png` });
+    await first.setViewportSize(priorViewport); await settle(first);
+    await first.evaluate(() => window.overviewTest.connection('disconnected')); await settle(first);
+    await first.evaluate(() => window.overviewTest.connection('connected')); await settle(first);
+    assert.ok(await first.locator('[data-overview-kind="project"]').count() > 0);
+    interactions.recovery = 'fixture disconnected and reconnected';
+    const endpoint = model.edges.find(edge => edge.kind === 'delegation' && model.nodes.some(item => item.id === edge.source))?.source;
+    if (endpoint) {
+      const before = await first.evaluate(() => window.overviewTest.delegationEvidence());
+      assert.equal(await first.evaluate(id => { window.overviewTest.motion(true); return window.overviewTest.capturedActivity(id); }, endpoint), true);
+      await first.waitForTimeout(1400);
+      const after = await first.evaluate(() => window.overviewTest.delegationEvidence());
+      assert.ok(after.every(line => line.matched), 'Visible delegation lines match overlay routes after activity');
+      interactions.delegations = { before: before.length, after: after.length,
+        changed: JSON.stringify(before.map(line => line.points)) !== JSON.stringify(after.map(line => line.points)) };
+    } else interactions.delegations = 'No delegation source in captured final model';
+    assert.deepEqual(await first.evaluate(() => window.overviewTest.state.errors), []);
+    return { openings: opened.map(tab => tab.replayEvidence), focusReturnMs, visibilityBefore, visibilityAfter, interactions,
+      fixtureVisibleReturnMs, limitation: 'Independent headless Chromium page contexts with SwiftShader; explicit setVisible is not browser hiding or minimization.' };
+  } finally {
+    for (const tab of opened) await tab.close();
+  }
+}
+
 (async () => {
   await fs.mkdir(output, { recursive: true });
   await build({ entryPoints: ['/plugin/acceptance/renderer-entry.ts'], bundle: true, format: 'iife', platform: 'browser', target: 'es2020', outfile: `${output}/renderer.js` });
@@ -157,6 +272,7 @@ function checkRepresentation(nodes) {
     await page.evaluate(() => window.overviewTest.depthFixture());
     await page.waitForTimeout(150);
     const depthBefore = await inspect(page);
+    const delegationBefore = await page.evaluate(() => window.overviewTest.delegationEvidence());
     const graphBefore = (await page.evaluate(() => window.overviewTest.telemetry())).graphs;
     const regions = graphBefore.slice(0, 2).map(graph => ({ x: graph.x - 45, y: graph.y - 45, width: graph.width + 90, height: graph.height + 90 }));
     const beforeIllumination = await page.evaluate(regions => window.overviewTest.ambientEvidence('local', 3, regions), regions);
@@ -174,6 +290,10 @@ function checkRepresentation(nodes) {
     await page.evaluate(() => window.overviewTest.theme(true));
     await page.waitForTimeout(1800);
     const depthAfter = await inspect(page);
+    const delegationAfter = await page.evaluate(() => window.overviewTest.delegationEvidence());
+    assert.ok(delegationBefore.length > 0 && delegationAfter.length === delegationBefore.length, 'Depth fixture retains visible delegation lines');
+    assert.ok(delegationAfter.every(line => line.matched), 'Moving delegation line buffers match overlay routes');
+    assert.notDeepEqual(delegationAfter.map(line => line.points), delegationBefore.map(line => line.points), 'Depth motion moves delegation attachments');
     const depthTelemetry = await page.evaluate(() => window.overviewTest.telemetry());
     assert.ok(depthTelemetry.maximumFieldBuildsPerFrame <= 1, 'Project updates, clock advance and arrivals share one field flush per render');
     assert.ok((await page.evaluate(() => window.overviewTest.geometryEvidence())).maximumNodeError < 0.001,
@@ -513,7 +633,9 @@ function checkRepresentation(nodes) {
     }
     assert.deepEqual(await page.evaluate(() => window.overviewTest.state.errors), []);
     assert.deepEqual(errors, []);
-    await fs.writeFile(`${output}/renderer-results.json`, JSON.stringify({ ok: true, renderer: 'Actual Three.js renderer, Chromium SwiftShader; not hardware performance evidence', full, selected, bubbleText, depthBefore, depthAfter, ambientEvidence, renderedMovement, lightGrid, darkGrid, feedArrival, illuminationGain, resources, reconnectClock, filtered, ambientFrames: ambientAfter.frames, errors }, null, 2));
+    const captured = process.env.OVERVIEW_ROUTING_FIXTURE ? await capturedReplay(browser, process.env.OVERVIEW_ROUTING_FIXTURE, errors) : null;
+    assert.deepEqual(errors, []);
+    await fs.writeFile(`${output}/renderer-results.json`, JSON.stringify({ ok: true, renderer: 'Actual Three.js renderer, Chromium SwiftShader; not hardware performance evidence', full, selected, bubbleText, depthBefore, depthAfter, ambientEvidence, renderedMovement, lightGrid, darkGrid, feedArrival, illuminationGain, resources, reconnectClock, filtered, captured, ambientFrames: ambientAfter.frames, errors }, null, 2));
     console.log(JSON.stringify({ ok: true, output, checks: 'cold load, ownership roles, stable avatars, grouping, selection, visibility, icons, no wheel zoom, bounded bubbles, activity depth, stable centres, preserved pulses, frozen inspection, project filtering and one refit, hidden effects removed without replay, explicit empty filter, visible grid structure and motion, idle/paused/hidden/disconnected scheduler, themes, shader fallback, cleanup' }));
   } catch (error) {
     if (page) {

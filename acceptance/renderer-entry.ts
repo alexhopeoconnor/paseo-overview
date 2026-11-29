@@ -51,7 +51,12 @@ ProjectParticleClouds.prototype.flushState = function () {
   return changed;
 };
 const setRoutes = GraphOverlay.prototype.setRoutes;
-GraphOverlay.prototype.setRoutes = function (...args) { telemetry.routeSyncs++; return setRoutes.apply(this, args); };
+let observedRoutes: { x: number; y: number }[][] = [];
+GraphOverlay.prototype.setRoutes = function (...args) {
+  telemetry.routeSyncs++;
+  if (!performanceMode) observedRoutes = args[0].map(route => route.map(point => ({ ...point })));
+  return setRoutes.apply(this, args);
+};
 const displayedTransforms = new Map<number, string>();
 new MutationObserver(records => {
   telemetry.domAttributes += records.filter(record => record.type === "attributes").length;
@@ -152,10 +157,10 @@ const create = () => createOverviewRenderer(parent, {
   onError: error => state.errors.push(error),
 });
 let renderer = create();
-function update(value: OverviewModel, stage: string) {
+function update(value: OverviewModel, stage: string, refit = false) {
   state.stage = stage;
   current = { ...value, revision: current.revision + 1 };
-  renderer.update(renderInput());
+  renderer.update(renderInput(refit));
 }
 function withoutNodes(ids: Set<string>, stage: string) {
   for (let changed = true; changed;) {
@@ -319,6 +324,47 @@ function addCommunicationFixture(senderId: string, recipientId: string, kind: Ov
   loadWorkspaces() { update(addEdges({ ...current, workspaces, hosts: [{ ...fixtureHost, readiness: { projects: true, workspaces: true, agents: false } }] }), "workspaces"); },
   loadManaged() { update(addEdges({ ...full, nodes: managed }), "managed"); },
   loadNative() { update(full, "native"); },
+  // Acceptance-only replay of a sanitized, captured model sequence.
+  loadCaptured(model: OverviewModel, stage: string, options?: {
+    groups?: [string, "expanded" | "collapsed"][]; protectedIds?: string[]; framing?: "fit" | "preserve";
+  }) {
+    if (options?.groups) {
+      const groups = new Map(options.groups);
+      if (groups.size !== presentation.groups.size || [...groups].some(([id, value]) => presentation.groups.get(id) !== value)) {
+        presentation = { ...presentation, groups };
+        renderer.setGroups(groups);
+      }
+    }
+    // Display-only synthetic events reproduce captured protected IDs without
+    // carrying private event content into the fixture or contributing activity.
+    const events = (options?.protectedIds ?? []).map((id, index) => ({
+      id: `captured-protection-${index}`, nodeId: id,
+      hostId: model.nodes.find(node => node.id === id)?.hostId ?? model.hosts[0]?.id ?? "",
+      kind: "activity" as const, displayOnly: true, timestamp: Date.now(),
+    }));
+    update({ ...model, events }, stage, options?.framing === "fit");
+  },
+  capturedActivity(id: string) {
+    const node = current.nodes.find(item => item.id === id);
+    if (!node) return false;
+    update({ ...current, events: [{ hostId: node.hostId, id: `captured-event-${Date.now()}`, nodeId: id,
+      kind: "activity", timestamp: Date.now() }] }, "captured-activity");
+    return true;
+  },
+  delegationEvidence() {
+    const lines = (observedScene?.children ?? []).filter(child => child.type === "Line2" && child.visible);
+    // Delegation lines and their arrows are inserted consecutively on the scene.
+    return lines.filter((_, index) => index % 2 === 0).map(line => {
+      const geometry = (line as Mesh).geometry;
+      const starts = geometry.getAttribute("instanceStart"), ends = geometry.getAttribute("instanceEnd");
+      const points = starts && ends ? Array.from({ length: starts.count + 1 }, (_, index) => index === starts.count
+        ? { x: ends.getX(index - 1), y: ends.getY(index - 1) }
+        : { x: starts.getX(index), y: starts.getY(index) }) : [];
+      const matched = observedRoutes.some(route => route.length === points.length && route.every((point, index) =>
+        Math.hypot(point.x - points[index]!.x, point.y - points[index]!.y) < 0.01));
+      return { points, matched };
+    });
+  },
   multiHost() { update(multiHostFixture(), "multi-host"); },
   hostConnection(hostId: string, connection: OverviewHostState["connection"]) {
     update({ ...current, hosts: current.hosts.map(host => host.id === hostId ? { ...host, connection } : host) }, "host-connection");

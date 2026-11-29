@@ -250,3 +250,88 @@ The on/off/on comparison retains the same foreground. Quiet-cloud and empty-room
 samples distinguish background animation from an idle scene. Pointer measurements include Playwright and event-loop
 latency. Inspect the hardware screenshots as well as `performance-results.json`;
 keep live deployed acceptance separate from this sanitised fixture.
+
+## Captured routing comparison
+
+`routing-performance.ts` compares immutable source snapshots using the sanitised
+`test/fixtures/delegation-routing.json` workload. The fixture retains numerical
+geometry and relationship structure from a catalogue capture. Raw names, messages,
+paths, icons and daemon identities do not belong in the retained fixture. Capture
+instrumentation belongs in a task-owned browser or fixture bundle, not in the
+production renderer, and is excluded from timed runs.
+
+Run the same harness and fixture against both sources with the same pinned
+dependencies. Keep all results outside Git:
+
+```bash
+node --import /fork/node_modules/tsx/dist/loader.mjs \
+  /plugin/acceptance/routing-performance.ts \
+  --source /baseline \
+  --fixture /plugin/test/fixtures/delegation-routing.json \
+  --dependency-root /fork --esbuild /fork/node_modules/esbuild \
+  --output /out/baseline/result.json
+
+node --import /fork/node_modules/tsx/dist/loader.mjs \
+  /plugin/acceptance/routing-performance.ts \
+  --source /candidate \
+  --fixture /plugin/test/fixtures/delegation-routing.json \
+  --dependency-root /fork --esbuild /fork/node_modules/esbuild \
+  --output /out/candidate/result.json
+```
+
+Use separate output directories for every source and run so generated bundles
+remain available with the hashes recorded in their results. Verify a bundle's
+hash before consuming it in a later profile; a generic output path may have been
+overwritten by another invocation.
+
+Mount `/baseline`, `/candidate`, `/plugin` and `/fork` read-only. Both source
+snapshots need the same dependency resolution; do not install dependencies or
+edit source between comparison runs. Run baseline and candidate serially, without
+concurrent browser captures or other acceptance builds. Record source content,
+fixture, harness and dependency identities alongside the runtime and environment.
+
+Keep fresh-process cold results separate from warmed results. Each cold category
+starts in a separate process. Warm measurements use one warm-up followed by ten
+measured repetitions and report median, p95 and maximum. The primary aggregate is
+the sum of full depth-delegation planning times
+for the fixed captured progression. Raw route-query timings are diagnostics and
+are not added again to that aggregate. A layout batch includes layout and any
+required depth-route planning; timing layout alone understates blocking work.
+Report route availability and correctness as well as speed.
+
+The test-only reference preserves the collision and search implementation from
+`c6e4d31cf7e497bb7766aa70d9b409aac6075419`, including its `EPSILON` and unusual
+numerical inputs. Blocked routes retain the original candidate order and strict
+shortest-path tie rules. A clear straight segment is the canonical direct result;
+floating-point near-ties may change a legacy detour's point representation.
+Captured blocked-route geometry, depth ranges and availability must still match
+the baseline exactly, and returned paths also receive clearance assertions.
+
+The captured layout sequence identifies independent openings explicitly. Reuse
+layout caches within one opening and reset the engine at an opening boundary;
+the second window cannot inherit the first window's caches. These sequences
+begin at the first retained loading state, rather than reproducing the entire
+host application's hydration. Report seeded metadata/freshness, resize and group
+update diagnostics separately from cold openings and the primary depth aggregate.
+
+The renderer runner can additionally replay this captured workload:
+
+```bash
+OVERVIEW_ROUTING_FIXTURE=/plugin/test/fixtures/delegation-routing.json \
+  node /plugin/acceptance/renderer.cjs
+```
+
+The remediation targets for the reference workstation and captured workload are
+at least 90% lower aggregate routing time, layout-batch p95/maximum of 100/250 ms,
+and return-interaction p95/maximum of 200/500 ms. Firefox acceptance also checks
+that no routing-attributed stall lasts one second and that the complete graph
+presents within one second after required inputs arrive. These targets are
+acceptance criteria, not guarantees for arbitrary machines or catalogue sizes.
+
+Record first opening, second-window opening, focus-only return and actual
+hidden/minimised return separately. Calling the renderer's `setVisible` method is
+a lifecycle fixture, not evidence that a real browser window became hidden.
+Headless software rendering and Node algorithm timings do not establish hardware
+Firefox performance. Keep affected-Firefox acceptance and the transient green
+background explicitly pending when they have not been observed. Bind final
+evidence to the signed source, prepared plugin payload and exact host package.

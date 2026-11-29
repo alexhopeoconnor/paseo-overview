@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { boundaryPoint, centre, rectsOverlap, segmentIntersectsRect, segmentsCross, unionRects, type Rect } from "../client/geometry";
+import { boundaryPoint, centre, EPSILON, rectsOverlap, segmentIntersectsRect, segmentsCross, unionRects, type Point, type Rect } from "../client/geometry";
 import type { ProjectLayout } from "../client/layout";
 import { depthTransform, projectDepthRange, projectDepthRanges } from "../client/scene/depth";
 import { advanceElevation, elevationTarget, scaleForElevation } from "../client/scene/elevation";
 import { commitProjectTransform, DISPLAY_MOVEMENT_EPSILON, maximumCornerMovement, shouldCommitTransform, type ProjectTransform } from "../client/scene/presentation-transform";
+import { referenceSegmentIntersectsRect, seededRandom } from "./helpers/routing-reference";
 
 function project(id: string, position: { x: number; y: number }, bounds: Rect, scale = 1): ProjectLayout {
   return { id, name: id, background: false, position, scale, bounds, radius: 0,
@@ -38,6 +39,136 @@ describe("graph geometry", () => {
     expect(boundaryPoint({ x: -10, y: -5, width: 20, height: 10 }, { x: 100, y: 0 })).toEqual({ x: 10, y: 0 });
     expect(unionRects([{ x: -10, y: 0, width: 10, height: 20 }, { x: 5, y: -5, width: 5, height: 5 }])).toEqual({ x: -10, y: -5, width: 20, height: 25 });
     expect(rectsOverlap({ x: 0, y: 0, width: 10, height: 10 }, { x: 10, y: 0, width: 10, height: 10 })).toBe(false);
+  });
+});
+
+describe("segment-rectangle differential", () => {
+  it("rejects disjoint segments while keeping the EPSILON-shrunk clipping boundary", () => {
+    const rect = { x: 10, y: 10, width: 20, height: 20 };
+    expect(segmentIntersectsRect({ x: 0, y: 20 }, { x: 50, y: 20 }, rect)).toBe(true);
+    expect(segmentIntersectsRect({ x: 0, y: 9 }, { x: 50, y: 9 }, rect)).toBe(false);
+    expect(segmentIntersectsRect({ x: -100, y: 20 }, { x: -50, y: 20 }, rect)).toBe(false);
+    expect(segmentIntersectsRect({ x: 100, y: 20 }, { x: 150, y: 20 }, rect)).toBe(false);
+    expect(segmentIntersectsRect({ x: 20, y: -100 }, { x: 20, y: -50 }, rect)).toBe(false);
+    expect(segmentIntersectsRect({ x: 20, y: 100 }, { x: 20, y: 150 }, rect)).toBe(false);
+    expect(segmentIntersectsRect({ x: 100, y: 100 }, { x: 120, y: 120 }, rect)).toBe(false);
+    const left = rect.x + EPSILON;
+    expect(segmentIntersectsRect({ x: left, y: 0 }, { x: left, y: 40 }, rect)).toBe(true);
+    expect(segmentIntersectsRect({ x: left - EPSILON / 10, y: 0 }, { x: left - EPSILON / 10, y: 40 }, rect)).toBe(false);
+  });
+
+  it("keeps a near-boundary baseline hit at ordinary magnitudes", () => {
+    // The segment ends 1e-14 left of the shrunk rectangle, below the rounding
+    // resolution of the 1500-wide clipping ratio. The baseline still reports a
+    // hit, so the unshrunk bounds must leave the EPSILON cushion intact.
+    const a = { x: -1500, y: 0 }, b = { x: 0, y: 0 };
+    const rect = { x: -1e-6 + 1e-14, y: -1, width: 1, height: 2 };
+    expect(referenceSegmentIntersectsRect(a, b, rect)).toBe(true);
+    expect(segmentIntersectsRect(a, b, rect)).toBe(true);
+  });
+
+  it("keeps the baseline result at extreme finite magnitudes instead of geometrically rejecting it", () => {
+    // The baseline's clipping ratios can round a far disjoint segment onto the
+    // rectangle boundary, so the bounds fast path must not override it.
+    const a = { x: 8.988465674311579e307, y: 8.988465674311579e307 };
+    const b = { x: 9007199254740992, y: -4503599627370496 };
+    const rect = { x: -1e15, y: 1e12, width: 1e15, height: 1e15 };
+    expect(referenceSegmentIntersectsRect(a, b, rect)).toBe(true);
+    expect(segmentIntersectsRect(a, b, rect)).toBe(true);
+  });
+
+  it("matches the frozen baseline on zero, reversed and non-finite rectangles", () => {
+    const rectangles = [
+      { x: 10, y: 10, width: 0, height: 20 },
+      { x: 10, y: 10, width: 20, height: 0 },
+      { x: 10, y: 10, width: 0, height: 0 },
+      { x: 10, y: 10, width: -20, height: 20 },
+      { x: 10, y: 10, width: 20, height: -20 },
+      { x: Number.NaN, y: 10, width: 20, height: 20 },
+      { x: 10, y: Number.POSITIVE_INFINITY, width: 20, height: 20 },
+      { x: 10, y: 10, width: Number.POSITIVE_INFINITY, height: 20 },
+      { x: 10, y: 10, width: 20, height: Number.NaN },
+    ];
+    const segments = [
+      [{ x: 0, y: 20 }, { x: 40, y: 20 }],
+      [{ x: 20, y: 0 }, { x: 20, y: 40 }],
+      [{ x: 10, y: 10 }, { x: 30, y: 30 }],
+      [{ x: Number.NaN, y: 0 }, { x: 20, y: 40 }],
+      [{ x: 0, y: 0 }, { x: Number.POSITIVE_INFINITY, y: 20 }],
+    ] as const;
+    for (const rect of rectangles) for (const [a, b] of segments) {
+      expect(segmentIntersectsRect(a, b, rect), JSON.stringify({ a, b, rect })).toBe(referenceSegmentIntersectsRect(a, b, rect));
+    }
+  });
+
+  it("matches the frozen baseline across generated dense, near-EPS, large and degenerate inputs", () => {
+    const failures: Array<{ a: Point; b: Point; rect: Rect; actual: boolean; expected: boolean }> = [];
+    const check = (a: Point, b: Point, rect: Rect): void => {
+      const actual = segmentIntersectsRect(a, b, rect);
+      const expected = referenceSegmentIntersectsRect(a, b, rect);
+      if (actual !== expected && failures.length < 12) failures.push({ a: { ...a }, b: { ...b }, rect: { ...rect }, actual, expected });
+    };
+    const random = seededRandom(0x5eed1234);
+    const pick = <T,>(values: readonly T[]): T => values[Math.floor(random() * values.length)]!;
+
+    for (let index = 0; index < 3000; index++) {
+      check(
+        { x: random() * 800 - 400, y: random() * 800 - 400 },
+        { x: random() * 800 - 400, y: random() * 800 - 400 },
+        { x: random() * 400 - 200, y: random() * 400 - 200, width: random() * 300, height: random() * 300 },
+      );
+    }
+    // Near-parallel and collinear segments grazing every side of a fixed rectangle.
+    const near = [-3, -2, -1, -0.5, 0, 0.5, 1, 2, 3].map(value => value * EPSILON / 2);
+    const fixed = { x: 10, y: 10, width: 20, height: 20 };
+    for (let index = 0; index < 1500; index++) {
+      check(
+        { x: pick([10, 20, 30]) + pick(near), y: pick([10, 20, 30]) + pick(near) },
+        { x: pick([10, 20, 30]) + pick(near), y: pick([10, 20, 30]) + pick(near) },
+        fixed,
+      );
+      const offset = pick(near);
+      check({ x: 0, y: fixed.y + offset }, { x: 40, y: fixed.y + offset }, fixed);
+      check({ x: fixed.x + offset, y: 0 }, { x: fixed.x + offset, y: 40 }, fixed);
+    }
+    // Large magnitudes exercise rounded EPSILON subtraction rather than only small integers.
+    const large = [1e12, 1e15, 2 ** 52, 2 ** 53, Number.MAX_VALUE / 2, -1e15, -(2 ** 52)];
+    for (let index = 0; index < 1000; index++) {
+      check(
+        { x: pick(large), y: pick(large) },
+        { x: pick(large), y: pick(large) },
+        { x: pick(large), y: pick(large), width: Math.abs(pick(large)), height: Math.abs(pick(large)) },
+      );
+    }
+    // Layout-scale values exercise the bounds fast path across its full range,
+    // including near-parallel segments and its upper boundary.
+    const layoutLimit = 2 ** 24;
+    for (let index = 0; index < 1000; index++) {
+      const x = (random() * 2 - 1) * layoutLimit, y = (random() * 2 - 1) * layoutLimit;
+      const rect = { x, y, width: random() * 2000, height: random() * 2000 };
+      const a = { x: (random() * 2 - 1) * layoutLimit, y: (random() * 2 - 1) * layoutLimit };
+      const b = { x: a.x + (random() - 0.5) * 1e-7, y: a.y + (random() - 0.5) * 1e-7 };
+      check(a, b, rect);
+      check(a, { x: b.x, y: a.y + (random() - 0.5) * 4000 }, rect);
+    }
+    // Zero, sub-EPS, reversed and subnormal dimensions stay degenerate.
+    const dimensions = [0, -0, EPSILON, EPSILON * 2, EPSILON / 2, -EPSILON, 1e-12, -10, Number.MIN_VALUE];
+    for (let index = 0; index < 1000; index++) {
+      const rect = { x: pick([0, 10, -1e12, 1e12]), y: pick([0, 10, -1e12, 1e12]), width: pick(dimensions), height: pick(dimensions) };
+      check({ x: rect.x - random() * 10, y: rect.y - random() * 10 }, { x: rect.x + rect.width + random() * 10, y: rect.y + rect.height + random() * 10 }, rect);
+      const point = { x: pick([rect.x, rect.x + rect.width, rect.x + rect.width / 2, 0]), y: pick([rect.y, rect.y + rect.height, rect.y + rect.height / 2, 0]) };
+      check(point, { ...point }, rect);
+    }
+    // Non-finite inputs retain the baseline's NaN comparison behaviour.
+    const unusual = [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, Number.MAX_VALUE, -Number.MAX_VALUE, 0, -0, EPSILON, -EPSILON, 5e-324];
+    for (let index = 0; index < 2000; index++) {
+      check(
+        { x: pick(unusual), y: pick(unusual) },
+        { x: pick(unusual), y: pick(unusual) },
+        { x: pick(unusual), y: pick(unusual), width: pick(unusual), height: pick(unusual) },
+      );
+    }
+    expect(failures).toEqual([]);
   });
 });
 

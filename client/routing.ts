@@ -1,4 +1,5 @@
 import { boundaryPoint, distance, inflateRect, lerp, pointInRect, segmentIntersectsRect, segmentsCross, type Point, type Rect } from "./geometry";
+import { prepareRoutingScene } from "./routing-scene";
 
 export type PathSegment =
   | { kind: "line"; from: Point; to: Point }
@@ -174,42 +175,6 @@ export function findOwnershipCrossings(edges: readonly RoutedEdge[]): RouteConfl
   return conflicts;
 }
 
-/** Shortest visibility path around rectangular obstacles, used only for topology/focus changes. */
-function visibilityPath(start: Point, end: Point, obstacles: readonly Rect[], viewport: Rect, clear: (a: Point, b: Point) => boolean): Point[] | null {
-  const corners = obstacles.flatMap(rect => {
-    const expanded = inflateRect(rect, 1);
-    return [
-      { x: expanded.x, y: expanded.y }, { x: expanded.x + expanded.width, y: expanded.y },
-      { x: expanded.x, y: expanded.y + expanded.height }, { x: expanded.x + expanded.width, y: expanded.y + expanded.height },
-    ];
-  });
-  const vertices = [start, end, ...corners.filter(point => pointInRect(point, viewport) && !obstacles.some(rect => pointInRect(point, rect)))];
-  const costs = vertices.map((_, index) => index === 0 ? 0 : Infinity);
-  const previous = vertices.map(() => -1);
-  const visited = new Set<number>();
-  while (visited.size < vertices.length) {
-    let current = -1;
-    for (let index = 0; index < vertices.length; index++) {
-      if (!visited.has(index) && (current < 0 || costs[index]! < costs[current]!)) current = index;
-    }
-    if (current < 0 || !Number.isFinite(costs[current]!)) return null;
-    if (current === 1) {
-      const path: Point[] = [];
-      for (let index = current; index >= 0; index = previous[index]!) path.unshift(vertices[index]!);
-      return path;
-    }
-    visited.add(current);
-    for (let next = 0; next < vertices.length; next++) {
-      if (visited.has(next)) continue;
-      const candidate = costs[current]! + distance(vertices[current]!, vertices[next]!);
-      if (candidate < costs[next]! && clear(vertices[current]!, vertices[next]!)) {
-        costs[next] = candidate; previous[next] = current;
-      }
-    }
-  }
-  return null;
-}
-
 /** Visible delegation routes avoid all unrelated nodes, even through multiple corridors. */
 export function routeDelegation(input: {
   id: string; source: RouteNode; target: RouteNode; obstacles: readonly Rect[]; viewport: Rect;
@@ -233,18 +198,13 @@ export function routeDelegation(input: {
 
 /** Shared static corridor search; callers provide already-inflated obstacles. */
 export function routeBetweenPoints(start: Point, end: Point, obstacles: readonly Rect[], viewport: Rect): Point[] | null {
-  const clear = (a: Point, b: Point) => !obstacles.some(rect => segmentIntersectsRect(a, b, rect));
-  const candidates: Point[][] = [[start, end]];
-  const margin = 10;
-  const xs = [viewport.x + margin, viewport.x + viewport.width - margin,
-    ...obstacles.flatMap(rect => [rect.x - margin, rect.x + rect.width + margin])];
-  const ys = [viewport.y + margin, viewport.y + viewport.height - margin,
-    ...obstacles.flatMap(rect => [rect.y - margin, rect.y + rect.height + margin])];
-  for (const x of xs) candidates.push([start, { x, y: start.y }, { x, y: end.y }, end]);
-  for (const y of ys) candidates.push([start, { x: start.x, y }, { x: end.x, y }, end]);
-  const usable = candidates.filter(points => points.slice(1, -1).every(point => pointInRect(point, viewport)) &&
-    points.slice(1).every((point, index) => clear(points[index]!, point)));
-  usable.sort((a, b) => a.slice(1).reduce((sum, point, index) => sum + distance(a[index]!, point), 0) -
-    b.slice(1).reduce((sum, point, index) => sum + distance(b[index]!, point), 0));
-  return usable[0] ?? visibilityPath(start, end, obstacles, viewport, clear);
+  // Keep the legacy direct shortcut and its endpoint object identity.
+  if (!obstacles.some(rect => segmentIntersectsRect(start, end, rect))) return [start, end];
+  // The indexed solver matches the baseline search exactly; only endpoint
+  // identity is restored for existing callers.
+  const path = prepareRoutingScene(obstacles, viewport).route(start, end);
+  if (!path) return null;
+  path[0] = start;
+  path[path.length - 1] = end;
+  return path;
 }
