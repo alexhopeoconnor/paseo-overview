@@ -365,8 +365,9 @@ found paths for 4, 7, 5, 7, 4 and 5 respectively, with identical route geometry
 and depth ranges. All cold/warm layout and retained-update semantics and eight
 direct route diagnostics matched. The largest layout batch, including retained
 updates, still took 4.75 s: the 100 ms p95 / 250 ms maximum budget remains unmet.
-Earlier profiles of this source put most remaining CPU time in the visibility
-search around obstacles. These Node measurements describe the captured workload.
+Profiles of the preceding routing candidate (`524c71a`) put most remaining CPU
+time in the visibility search around obstacles. These Node measurements describe
+the captured workload.
 
 The deployed source also passed 370 tests, three typechecks, native/Hermes,
 renderer and exact-package checks. The user reported improved functionality
