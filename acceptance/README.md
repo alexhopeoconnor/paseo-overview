@@ -348,21 +348,29 @@ evidence to the signed source, prepared plugin payload and exact host package.
 
 ### Reference measurements
 
-The captured six-state sequence compares baseline `c6e4d31` with routing
-candidate `524c71a`. The values below are warm medians across ten rounds on
-the reference workstation. The original runner used the lower middle sample;
-these figures use the two middle samples from the saved round totals.
+The 2026-12-02 captured six-state comparison used baseline `c6e4d31` and
+deployed source `52834c6`. Both ran serially with the same fixture, harness,
+dependencies and Node 22.20.0 environment. The values below are warm medians
+across ten measured rounds after one warm-up; cold results remain separate.
+These medians average the two middle samples from the saved round totals.
 
 | Six-state aggregate | Baseline | Candidate | Reduction |
 | --- | ---: | ---: | ---: |
-| Depth-delegation planning | 98.70 s | 7.72 s | 92.18% |
-| Layout and planning with a fresh layout per state | 112.66 s | 10.67 s | 90.53% |
-| Layout and planning with reuse within each opening | 127.37 s | 10.58 s | 91.69% |
+| Depth-delegation planning | 108.67 s | 8.73 s | 91.96% |
+| Layout and planning with a fresh layout per state | 123.02 s | 11.16 s | 90.93% |
+| Layout and planning with reuse within each opening | 132.29 s | 10.98 s | 91.70% |
 
 The six states had 12 eligible delegation relationships apiece. Both versions
 found paths for 4, 7, 5, 7, 4 and 5 respectively, with identical route geometry
-and depth ranges. The largest opening batch still took 5.34 s and a retained
-group expansion took 5.92 s. Profiles put most remaining CPU time in the
-visibility search around obstacles. These Node measurements describe the
-captured workload. The reported Firefox freeze and transient green background
-still need verification in the affected window.
+and depth ranges. All cold/warm layout and retained-update semantics and eight
+direct route diagnostics matched. The largest layout batch, including retained
+updates, still took 4.75 s: the 100 ms p95 / 250 ms maximum budget remains unmet.
+Earlier profiles of this source put most remaining CPU time in the visibility
+search around obstacles. These Node measurements describe the captured workload.
+
+The deployed source also passed 370 tests, three typechecks, native/Hermes,
+renderer and exact-package checks. The user reported improved functionality
+in the affected Firefox but a slow initial render. That qualitative report does
+not establish per-scenario timings, actual hidden/minimised return behaviour or
+resolution of the transient green background. The routing reduction is accepted;
+the remaining responsiveness work is still open.
