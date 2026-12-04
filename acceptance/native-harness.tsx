@@ -45,7 +45,7 @@ function harnessReducer(state: OverviewPresentation, action: HarnessAction): Ove
 /** Actual components with the same controlled ownership boundary as OverviewScreen. */
 export function NativeHarness({
   model, theme, appearance: initialAppearance, visible = true, compact = true, hostChoices: choices, onState, onAppearance, onOpenAppearanceSettings,
-  initialVisibilityMode = "classic", visibilityDefaults = DEFAULT_VISIBILITY, onInspectGroup, onOpenAgent, onOpenVisibilitySettings,
+  initialVisibilityMode = "classic", visibilityDefaults = DEFAULT_VISIBILITY, onInspectGroup, onOpenAgent, onOpenVisibilitySettings, showFullscreen = false,
 }: {
   model: OverviewModel; theme: OverviewTheme; appearance?: OverviewAppearance; visible?: boolean; compact?: boolean;
   initialVisibilityMode?: VisibilityMode | null;
@@ -53,6 +53,7 @@ export function NativeHarness({
   onInspectGroup?(groupId: string, memberIds: readonly string[]): void;
   onOpenAgent?(target: AgentTarget): void;
   onOpenVisibilitySettings?(): void;
+  showFullscreen?: boolean;
   hostChoices?: readonly OverviewHostSummary[];
   onState?(value: OverviewPresentation): void;
   onAppearance?(value: OverviewAppearance, policy: AppearancePolicy): void;
@@ -89,7 +90,7 @@ export function NativeHarness({
   useEffect(() => { onAppearance?.(appearance, policy); }, [appearance, policy, onAppearance]);
   return <View testID="overview-native-screen" style={{ flex: 1, minHeight: 0, height: "100%", backgroundColor: effectiveTheme.background }}>
     <OverviewHeader model={catalogue} view={view} presentation={presentation} hostChoices={hostChoices} theme={effectiveTheme} compact={compact}
-      appearance={appearance}
+      appearance={appearance} fullscreen={showFullscreen ? { active: false, toggle() {} } : undefined}
       visibility={{ override: presentation.visibilityMode, effective: visibility.mode,
         onMode: mode => dispatch({ type: "set-visibility-mode", mode }),
         onResetExpansions: () => dispatch({ type: "reset-expansions" }), onOpenSettings: onOpenVisibilitySettings }}

@@ -19,6 +19,41 @@ const inspect = page => page.evaluate(() => {
     box: bounds(element), text: element.innerText,
   }));
 });
+// Observe actual settled geometry rather than freezing a partially animated
+// initial reference. This is a readiness condition, not a larger tolerance.
+async function waitForSettledGeometry(page, label) {
+  const deadline = Date.now() + 30000;
+  let reference = null, stable = 0;
+  while (Date.now() < deadline) {
+    await settle(page);
+    const current = await inspect(page);
+    const same = reference && current.length === reference.length && current.every(item => {
+      const prior = reference.find(value => value.id === item.id);
+      return prior && ['x','y','width','height'].every(axis => Math.abs(item.box[axis] - prior.box[axis]) < 0.1);
+    });
+    if (same) { if (++stable >= 3) return current; }
+    else { reference = current; stable = 0; }
+  }
+  throw new Error(`Timed out waiting for settled geometry: ${label}`);
+}
+async function waitForSettledQuietGraph(page) {
+  await page.waitForFunction(() => {
+    const t = window.overviewTest.telemetry(), graph = t.graphs[1];
+    if (!graph || t.graphFrames.length < 6) return false;
+    const widths = t.graphFrames.slice(-6).map(frame => frame.find(item => item.id === graph.id)?.width);
+    return widths.every(Number.isFinite) && Math.max(...widths)-Math.min(...widths) < 0.1;
+  }, null, { timeout: 30000, polling: 'raf' });
+}
+async function waitForClampedAnimationSeconds(page, seconds) {
+  await page.waitForFunction(target => {
+    const times=window.overviewTest.telemetry().frameTimes;
+    if (times.length < 4) return false;
+    let effective=0;
+    for (let i=1;i<times.length;i++) effective+=Math.min(0.05,Math.max(0,(times[i]-times[i-1])/1000));
+    return effective >= target;
+  }, seconds, {timeout:30000,polling:'raf'});
+}
+
 function sameGeometry(before, after) {
   assert.deepEqual(after.map(item => item.id).sort(), before.map(item => item.id).sort());
   for (const prior of before) {
@@ -169,6 +204,7 @@ async function capturedReplay(browser, fixturePath, errors) {
       await page.evaluate(name => window.overviewTest[name](), stage);
       await page.waitForTimeout(150);
     }
+    await waitForSettledGeometry(page, 'initial Classic before pause');
     await page.evaluate(() => window.overviewTest.motion(false));
     await settle(page);
     assert.equal(await page.locator('canvas').count(), 1);
@@ -198,6 +234,7 @@ async function capturedReplay(browser, fixturePath, errors) {
     await page.evaluate(() => window.overviewTest.visibilityPolicy({ mode: 'classic' }));
     await settle(page);
     assert.deepEqual((await inspect(page)).map(item => item.id).sort(), full.map(item => item.id).sort(), 'Classic restores the original representation');
+    sameGeometry(full, await inspect(page)); // Mode cycling must preserve the pre-focus Classic reference.
     assert.equal(full.find(item => item.id === 'a0-0').role, 'agent');
     assert.equal(full.find(item => item.id === 'a0-3').role, 'subagent', 'Managed subordinate uses child styling');
     assert.equal(full.find(item => item.id === 'a8-0').role, 'agent', 'Remote delegation retains workspace ownership');
@@ -369,15 +406,23 @@ async function capturedReplay(browser, fixturePath, errors) {
     await page.evaluate(() => window.overviewTest.motion(true));
 
     // A quiet project's focused elevation must not leak into its full-view scale.
-    await page.evaluate(() => { window.overviewTest.depthFixture(); window.overviewTest.motion(true); });
+    await page.evaluate(() => { window.overviewTest.depthFixture(); window.overviewTest.resetTelemetry(); window.overviewTest.motion(true); });
     await page.waitForTimeout(900);
+    await waitForSettledQuietGraph(page);
     const quietBefore = (await page.evaluate(() => window.overviewTest.telemetry())).graphs[1];
-    await page.evaluate(() => window.overviewTest.focus({ kind: 'project', id: 'p1' }));
+    await page.evaluate(() => { window.overviewTest.resetTelemetry(); window.overviewTest.focus({ kind: 'project', id: 'p1' }); });
     await page.waitForTimeout(1000);
+    await waitForSettledQuietGraph(page);
     await page.evaluate(() => { window.overviewTest.resetTelemetry(); window.overviewTest.focus(null); });
     await page.waitForTimeout(1400);
+    // Renderer caps transform dt to 0.05 seconds per rendered frame. Wait for
+    // the original 1.4 seconds of effective animation, still within a bound.
+    await waitForClampedAnimationSeconds(page, 1.4);
     const returned = await page.evaluate(() => window.overviewTest.telemetry());
     const widths = returned.graphFrames.map(frame => frame.find(graph => graph.id === quietBefore.id)?.width).filter(Number.isFinite);
+    const effectiveSeconds = returned.frameTimes.slice(1).reduce((sum, time, index) => sum + Math.min(0.05, Math.max(0, (time - returned.frameTimes[index]) / 1000)), 0);
+    await fs.writeFile(`${output}/quiet-readiness.json`, JSON.stringify({ quietBefore, widths, frameTimes: returned.frameTimes, effectiveSeconds, minimumEffectiveSeconds: 1.4 }, null, 2));
+    assert.ok(effectiveSeconds >= 1.4, 'Quiet return has at least 1.4 seconds of clamped animation time');
     assert.ok(widths.length > 3);
     assert.ok(widths.slice(1).every((width, index) => width <= widths[index] + 0.5), 'Unfocus returns smoothly without a second enlargement');
     assert.ok(widths.at(-1) <= quietBefore.width + 0.5);
@@ -500,7 +545,13 @@ async function capturedReplay(browser, fixturePath, errors) {
     assert.deepEqual((await inspect(page)).map(item => item.id).sort(), beforeDisconnect.map(item => item.id).sort(), 'An offline host retains coherent topology');
     await page.evaluate(() => window.overviewTest.resetTelemetry());
     await page.waitForTimeout(150);
-    assert.ok((await page.evaluate(() => window.overviewTest.telemetry())).frames > 0, 'Another live host continues animating');
+    const framesAt150ms = (await page.evaluate(() => window.overviewTest.telemetry())).frames;
+    // Software-rendered frame gaps may exceed 150ms. Require an actual frame
+    // within a finite bound; retain the original positive-frame assertion.
+    await page.waitForFunction(() => window.overviewTest.telemetry().frames > 0, null, {timeout: 5000, polling: 'raf'});
+    const observedLiveFrames = (await page.evaluate(() => window.overviewTest.telemetry())).frames;
+    await fs.writeFile(`${output}/live-host-frame-readiness.json`, JSON.stringify({ framesAt150ms, observedLiveFrames, boundMs: 5000 }, null, 2));
+    assert.ok(observedLiveFrames > 0, 'Another live host continues animating');
     await page.keyboard.press('Escape');
     await page.evaluate(() => window.overviewTest.loadNative());
     await settle(page);

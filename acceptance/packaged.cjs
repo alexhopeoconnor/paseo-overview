@@ -76,8 +76,12 @@ async function checkRollbackCoexistence({ client, page, state, payload, baseline
   assert.deepEqual((await read("appearance")).values, savedAppearance.values, "Prior plugin can read the saved appearance");
   await page.reload();
   await page.getByRole("button", { name: "Overview", exact: true }).click();
-  await page.getByTestId("overview-screen").waitFor({ state: "visible" });
-  await page.getByTestId("overview-canvas-host").locator("canvas").waitFor({ state: "visible" });
+  // React Navigation can retain an offscreen prior route. Verify exactly one
+  // visible surface and scope the rollback checks to that actual surface.
+  const priorScreen = page.locator('[data-testid="overview-screen"]:visible');
+  await waitFor(async () => await priorScreen.count() === 1, "one visible prior Overview surface");
+  await priorScreen.getByTestId("overview-canvas-host").locator("canvas").waitFor({ state: "visible" });
+  assert.equal(await priorScreen.getByTestId("overview-visibility").count(), 0, "Prior plugin has no candidate visibility control");
   await page.screenshot({ path: path.join(output, "rollback-prior.png") });
   await select(payload);
   assert.deepEqual(fs.readFileSync(appearanceFile), beforeAppearance, "Candidate reselection preserves appearance bytes");
@@ -86,14 +90,15 @@ async function checkRollbackCoexistence({ client, page, state, payload, baseline
   assert.deepEqual((await read("appearance")).values, savedAppearance.values);
   await page.reload();
   await page.getByRole("button", { name: "Overview", exact: true }).click();
-  await page.getByTestId("overview-screen").waitFor({ state: "visible" });
-  await waitFor(async () => await page.getByTestId("overview-visibility").count() === 1, "Candidate visibility control after reselection");
-  await page.getByTestId("overview-visibility").click();
-  await page.getByTestId("overview-visibility-use-saved").click();
-  await page.getByTestId("overview-visibility").click();
-  assert.match(await page.getByTestId("overview-visibility-use-saved").innerText(), /all/i, "Saved mode survives prior-plugin selection");
+  const candidateScreen = page.locator('[data-testid="overview-screen"]:visible');
+  await waitFor(async () => await candidateScreen.count() === 1, "one visible candidate Overview surface");
+  await waitFor(async () => await candidateScreen.getByTestId("overview-visibility").count() === 1, "Candidate visibility control after reselection");
+  await candidateScreen.getByTestId("overview-visibility").click();
+  await candidateScreen.getByTestId("overview-visibility-use-saved").click();
+  await candidateScreen.getByTestId("overview-visibility").click();
+  assert.match(await candidateScreen.getByTestId("overview-visibility-use-saved").innerText(), /all/i, "Saved mode survives prior-plugin selection");
   await page.screenshot({ path: path.join(output, "rollback-candidate.png") });
-  await page.getByTestId("overview-visibility-settings-link").click();
+  await candidateScreen.getByTestId("overview-visibility-settings-link").click();
   await page.getByTestId("overview-visibility-settings").waitFor({ state: "visible" });
   await page.getByTestId("overview-visibility-mode").waitFor({ state: "visible" });
   for (const id of ["overview-visibility-workspace", "overview-visibility-subagent-unread", "overview-visibility-main-unread", "overview-visibility-routine", "overview-visibility-reset"]) {
@@ -127,9 +132,10 @@ async function assistantMessageText(message) {
   });
 }
 
-async function checkArchiveRefit({ page, client, overviewUrl, workspaceId, agents, nativeCounts, output }) {
+async function checkArchiveRefit({ page, client, overviewUrl, workspaceId, agents, nativeCounts, output, restoreClassicAfterReload }) {
   await page.goto(overviewUrl);
   await page.getByTestId("overview-screen").waitFor({ state: "visible" });
+  await restoreClassicAfterReload();
   for (let step = 0; step < 2 && await page.getByTestId("overview-back").count(); step++)
     await page.getByTestId("overview-back").click();
   await page.getByTestId("overview-project-filter").click();
@@ -366,12 +372,15 @@ async function run() {
       });
     });
     const rosterRequests = new Map();
+    const timelineSubscriptions = [];
+    let socketGeneration = 0;
     let nativeParent = null;
     const nativeParents = new Map();
     const nativeActivity = new Map();
     let proxiedPages = 0;
     const binaryFrames = { toServer: 0, toBrowser: 0 };
     await page.routeWebSocket(() => true, routed => {
+      const generation = ++socketGeneration;
       console.log("Intercepting isolated browser WebSocket");
       const upstream = routed.connectToServer();
       routed.onMessage(raw => {
@@ -383,6 +392,7 @@ async function run() {
           proxiedPages++;
         }
         if (message.type === "agent.provider_subagents.snapshot.request") rosterRequests.set(message.requestId, message.parentAgentId);
+        if (message.type === "agent.timeline.set_subscription.request") timelineSubscriptions.push({ generation, direction: "request", message });
         upstream.send(JSON.stringify(packet));
       });
       upstream.onMessage(async raw => {
@@ -390,6 +400,7 @@ async function run() {
         const packet = JSON.parse(String(raw));
         const message = packet.message || packet;
         if (message.type === "agent_stream") liveRows.push(message);
+        if (message.type === "agent.timeline.set_subscription.response") timelineSubscriptions.push({ generation, direction: "response", message });
         if (message.type === "agent.provider_subagents.snapshot.response" && nativeParents.has(rosterRequests.get(message.payload.requestId))) {
           const snapshot = message.payload;
           rosterRequests.delete(message.payload.requestId);
@@ -461,6 +472,15 @@ async function run() {
     for (const control of ["overview-host-filter", "overview-project-filter", "overview-motion", "overview-appearance", "overview-fullscreen"]) {
       assert.ok(await page.getByTestId(control).locator("svg").count() > 0, `${control} renders its public host icon`);
     }
+    // Reload/remount intentionally resets a session override. Verify that behavior,
+    // then restore Classic for assertions whose baseline requires every agent visible.
+    const restoreClassicAfterReload = async () => {
+      await page.getByTestId("overview-visibility").click();
+      await page.getByTestId("overview-visibility-panel").waitFor({ state: "visible" });
+      assert.equal(await page.getByTestId("overview-visibility-use-saved").getAttribute("aria-checked"), "true", "Reload restores saved visibility instead of the Classic session override");
+      assert.match(await page.getByTestId("overview-visibility-use-saved").innerText(), /compact/i, "Saved default remains Compact after reload");
+      await page.getByTestId("overview-visibility-classic").click();
+    };
     const overviewUrl = page.url();
     await waitFor(async () => await page.locator('[data-overview-kind="project"]').count() === 0, "empty initial project graph");
     await page.screenshot({ path: path.join(output, "empty.png") });
@@ -583,6 +603,7 @@ async function run() {
     // A fresh open starts empty and receives real five-item pages plus a delayed native snapshot.
     await page.reload();
     await page.getByTestId("overview-screen").waitFor({ state: "visible" });
+    await restoreClassicAfterReload();
     await waitFor(async () => await page.locator('[data-overview-kind="project"]').count() === 7, "all project roots after cold reload");
     await waitFor(async () => await page.locator('[data-overview-kind="workspace"]').count() === 14, "all paginated workspaces");
     await waitFor(async () => await page.locator('[data-overview-kind="agent"]').count() === 18, "all paginated managed agents");
@@ -863,6 +884,7 @@ async function run() {
       });
       await page.reload();
       await page.getByTestId("overview-screen").waitFor({state:"visible"});
+      await restoreClassicAfterReload();
       await waitFor(async () => await page.locator('[data-overview-kind="agent"]').count() === 18, "Overview after default preview reset");
       assert.equal(await page.evaluate(() => {
         const raw = localStorage.getItem("@paseo:app-settings");
@@ -898,16 +920,45 @@ async function run() {
           localStorage.setItem(key, JSON.stringify(settings));
         }, enabled);
         await page.reload();
+        if (!enabled) {
+          await page.getByTestId("overview-screen").waitFor({state:"visible"});
+          await restoreClassicAfterReload();
+        }
       };
       await previewSetting(false);
       await waitFor(async () => await page.locator('[data-overview-kind="agent"]').count() === 18, "Overview after isolated chat setting change");
       await workspaceRoot.click();
       await delay(400);
+      // Only send after the browser's current connection has acknowledged the
+      // target's timeline subscription. This is a readiness precondition, not
+      // a change to the provider stream or its completion timing.
+      const generation = socketGeneration;
+      const readySubscription = await waitFor(() => {
+        const requests = timelineSubscriptions.filter(entry => entry.generation === generation && entry.direction === "request" && (entry.message.agentIds || []).includes(agents[0].id));
+        for (const request of requests) {
+          const response = timelineSubscriptions.find(entry => entry.generation === generation && entry.direction === "response" && entry.message.payload?.requestId === request.message.requestId && !entry.message.payload?.error);
+          if (response) return { generation, requestId: request.message.requestId, targetAgentId: agents[0].id };
+        }
+        return null;
+      }, "current target timeline subscription acknowledged", 20_000);
       await client.sendAgentMessage(agents[0].id,"Run the long preview independence check.");
-      await waitFor(async () => await page.locator('[data-overview-bubble]').filter({hasText:"Bounded Overview"}).count() > 0, "bounded live long response preview");
       const preview = page.locator('[data-overview-bubble]').filter({hasText:"Bounded Overview"}).first();
+      const visiblePreview = await waitFor(async () => await preview.evaluate(element => {
+        const style = getComputedStyle(element), rect = element.getBoundingClientRect();
+        if (style.display === "none" || style.visibility !== "visible" || Number(style.opacity) === 0 || rect.width <= 0 || rect.height <= 0) return false;
+        const viewport = window.visualViewport;
+        const left = viewport?.offsetLeft ?? 0, top = viewport?.offsetTop ?? 0;
+        const right = left + (viewport?.width ?? innerWidth), bottom = top + (viewport?.height ?? innerHeight);
+        const x = (Math.max(left, rect.left) + Math.min(right, rect.right)) / 2;
+        const y = (Math.max(top, rect.top) + Math.min(bottom, rect.bottom)) / 2;
+        if (rect.right <= left || rect.left >= right || rect.bottom <= top || rect.top >= bottom) return false;
+        const hit = document.elementFromPoint(x, y);
+        if (!hit || (hit !== element && !element.contains(hit))) return false;
+        return { x: rect.x, y: rect.y, width: rect.width, height: rect.height, viewport: { left, top, right, bottom }, hitTest: true };
+      }), "visible bounded live long response preview");
       const previewText = await preview.innerText();
       assert.ok(previewText.length < 320 && previewText.includes("…"), "Disabled chat truncation cannot enlarge Overview's bounded preview");
+      fs.writeFileSync(path.join(output, "preview-readiness.json"), JSON.stringify({ subscription: readySubscription, visiblePreview, textLength: previewText.length, truncated: true }, null, 2));
       await delay(2200);
       await page.locator('[data-overview-kind="agent"][aria-label^="Acceptance agent 1.1"]').click();
       await page.getByTestId("overview-open-chat").click();
@@ -953,8 +1004,8 @@ async function run() {
       before: nativeFixtureCount,
       after: [...nativeParents].reduce((sum, [id, count]) => sum + (archivedParentIds.has(id) ? 0 : count), 0),
     };
-    const archiveRefit = await checkArchiveRefit({ page, client, overviewUrl, workspaceId: denseWorkspace.workspaceId, agents, nativeCounts, output });
-    const multipleHosts = await checkMultipleHosts({ page, cli, env, output, overviewUrl, directory: directories[0], freePort, waitFor, DaemonClient, WebSocket, runtimeVersion: status.version, expectedOfflineErrors, onRemoteShutdown, localClient: client, localAgent: agents[0] });
+    const archiveRefit = await checkArchiveRefit({ page, client, overviewUrl, workspaceId: denseWorkspace.workspaceId, agents, nativeCounts, output, restoreClassicAfterReload });
+    const multipleHosts = await checkMultipleHosts({ page, cli, env, output, overviewUrl, directory: directories[0], freePort, waitFor, DaemonClient, WebSocket, runtimeVersion: status.version, expectedOfflineErrors, onRemoteShutdown, localClient: client, localAgent: agents[0], restoreClassicAfterReload });
     fs.writeFileSync(path.join(output, "multi-host.json"), JSON.stringify(multipleHosts, null, 2));
     const rollbackDirectory = process.env.OVERVIEW_TEST_ROLLBACK_PLUGIN_DIR;
     const rollbackCoexistence = rollbackDirectory

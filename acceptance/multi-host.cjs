@@ -5,7 +5,7 @@ const { spawn } = require("node:child_process");
 const { setTimeout: delay } = require("node:timers/promises");
 
 /** Exercise borrowed host APIs with the plugin installed only on the first host. */
-async function checkMultipleHosts({ page, cli, env, output, overviewUrl, directory, freePort, waitFor, DaemonClient, WebSocket, runtimeVersion, expectedOfflineErrors, onRemoteShutdown, localClient, localAgent }) {
+async function checkMultipleHosts({ page, cli, env, output, overviewUrl, directory, freePort, waitFor, DaemonClient, WebSocket, runtimeVersion, expectedOfflineErrors, onRemoteShutdown, localClient, localAgent, restoreClassicAfterReload }) {
   const home = path.join(output, "remote-state");
   fs.mkdirSync(home, { mode: 0o700 });
   const listen = `127.0.0.1:${await freePort()}`;
@@ -58,6 +58,8 @@ async function checkMultipleHosts({ page, cli, env, output, overviewUrl, directo
       localStorage.setItem(key, JSON.stringify(entries));
     }, { serverId, listen });
     await page.reload();
+    await page.getByTestId("overview-screen").waitFor({ state: "visible" });
+    await restoreClassicAfterReload();
     await waitFor(async () => await page.locator('[data-overview-kind="project"]').count() === 8, "two actual host directories in Overview");
     const displayId = `${encodeURIComponent(serverId)}:project:${encodeURIComponent(project.projectId)}`;
     const remoteAgentId = `${encodeURIComponent(serverId)}:agent:${encodeURIComponent(agent.id)}`;

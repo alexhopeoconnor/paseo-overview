@@ -123,12 +123,16 @@ function MemberRow({ node, theme, role, host, canChat, onShow, onChat }: {
 }
 
 const styles = StyleSheet.create({
-  panel: { minWidth: 280, maxWidth: 560, maxHeight: "86%", borderWidth: 1, borderRadius: 14, padding: 8, gap: 6 },
+  // Let the Modal.Content body bound the panel. A percentage max-height that is
+  // smaller than the panel content can shrink the member ScrollView below its
+  // short empty state and clip that message.
+  panel: { minWidth: 240, maxWidth: 560, maxHeight: "100%", minHeight: 0, flexShrink: 1,
+    borderWidth: 1, borderRadius: 14, padding: 8, gap: 6 },
   toolbar: { flexDirection: "row", alignItems: "center", gap: 6 },
   search: { flex: 1, minHeight: 44, minWidth: 120, borderWidth: 1, borderRadius: 9, paddingHorizontal: 10, fontSize: 13 },
   button: { minHeight: 44, minWidth: 44, paddingHorizontal: 10, borderWidth: 1, borderRadius: 9, alignItems: "center", justifyContent: "center" },
   summary: { fontSize: 11, lineHeight: 15, paddingHorizontal: 2 },
-  scroll: { maxHeight: 420 },
+  scroll: { maxHeight: 420, minHeight: 0, flexShrink: 1 },
   row: { flexDirection: "row", alignItems: "center", gap: 4, borderBottomWidth: 1, paddingVertical: 2, minHeight: 44 },
   rowMain: { flex: 1, minWidth: 0, minHeight: 44, flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 4, borderRadius: 8 },
   avatar: { fontSize: 20, width: 26, textAlign: "center" },

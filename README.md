@@ -95,8 +95,10 @@ remain individually discoverable. So do delegation endpoints and agents with
 reported background work or archive recovery. There is no elapsed-time threshold.
 
 In Compact, select a group to search its members. **Show on graph** reveals a
-member individually. **Open chat** opens a managed agent's conversation on its
-owning host. Provider-native sub-agents offer **Parent chat**. **Expand branch**
+member individually. In the touch graph, it brings the selected member into
+view without opening details; tap that node to inspect it. **Open chat** opens a
+managed agent's conversation on its owning host. Provider-native sub-agents
+offer **Parent chat**. **Expand branch**
 shows the branch together. An ordinary event from a folded
 member can be shown on the group without changing the graph layout. Its
 source identity and the endpoints of a communication stay with the real agents.

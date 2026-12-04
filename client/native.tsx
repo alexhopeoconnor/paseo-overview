@@ -8,8 +8,29 @@ import { buildOwnershipIndex } from "./normalize";
 import { semanticRoles } from "./visibility";
 import { hostForDisplayId, isHostAuthoritative } from "../shared/hosts";
 import { selectionColour } from "./appearance";
-import { nativeGraphLayout, nativeInitialScrollX, nativeLayoutInputs, nativeSummary, type NativeGraphNode } from "./native-layout";
+import { nativeGraphLayout, nativeInitialScrollX, nativeLayoutInputs, nativeSummary, type NativeGraphLayout, type NativeGraphNode } from "./native-layout";
 import { NativeNode } from "./native-node";
+
+/** Scroll only as far as needed to reveal the selected node, then clamp to content. */
+function nativeSelectionScroll(layout: NativeGraphLayout, node: NativeGraphNode,
+  viewportWidth: number, viewportHeight: number, current: { x: number; y: number }): { x: number; y: number } | null {
+  if (viewportWidth <= 0 || viewportHeight <= 0) return null;
+  const margin = 12;
+  const maxX = Math.max(0, layout.width - viewportWidth);
+  const maxY = Math.max(0, layout.height - viewportHeight);
+  const left = node.bounds.x, right = left + node.bounds.width;
+  const top = node.bounds.y, bottom = top + node.bounds.height;
+  let x = current.x, y = current.y;
+  if (node.bounds.width + margin * 2 >= viewportWidth) x = left - margin;
+  else if (left - margin < x) x = left - margin;
+  else if (right + margin > x + viewportWidth) x = right + margin - viewportWidth;
+  if (node.bounds.height + margin * 2 >= viewportHeight) y = top - margin;
+  else if (top - margin < y) y = top - margin;
+  else if (bottom + margin > y + viewportHeight) y = bottom + margin - viewportHeight;
+  x = Math.max(0, Math.min(maxX, x));
+  y = Math.max(0, Math.min(maxY, y));
+  return x === current.x && y === current.y ? null : { x, y };
+}
 
 interface NativeOverviewProps {
   /** Visible projection, not the complete catalogue. */
@@ -28,9 +49,12 @@ interface NativeOverviewProps {
 /** The screen owns navigation; native owns only its viewport and app visibility. */
 export function NativeOverview({ model, theme, presentation, visibility, onAction, onInspectGroup, visible = true, emptyMessage, onShowAll }: NativeOverviewProps) {
   const [width, setWidth] = useState(360);
+  const [height, setHeight] = useState(0);
   const [active, setActive] = useState(AppState.currentState == null || AppState.currentState === "active");
   const [reduced, setReduced] = useState(true);
   const scroller = useRef<ScrollView | null>(null), horizontal = useRef<ScrollView | null>(null);
+  const scrollOffset = useRef({ x: 0, y: 0 });
+  const revealedSelection = useRef<string | null>(null);
   const protectedIds = useMemo(() => new Set(presentation.selectedId ? [presentation.selectedId] : []), [presentation.selectedId]);
   const hostSignature = useMemo(() => model.hosts.map(host => `${host.id}\u0000${host.label}\u0000${host.connection}`).join("\u0001"), [model.hosts]);
   // Event-only publications replace the composed model object and host array but
@@ -83,9 +107,38 @@ export function NativeOverview({ model, theme, presentation, visibility, onActio
     if (scope.id !== layout.focus?.id || scope.kind !== layout.focus?.kind) onAction({ type: "focus", scope: layout.focus });
   }, [model, presentation.scope, layout.focus, onAction]);
   useEffect(() => {
-    horizontal.current?.scrollTo({ x: nativeInitialScrollX(layout, width, agents), animated: false });
-  }, [presentation.scope?.id, layout.width, width]);
-  useEffect(() => { scroller.current?.scrollTo({ y: 0, animated: false }); }, [presentation.scope?.id]);
+    // A visible selection owns horizontal reveal; generic initial framing must
+    // not reset its offset when selection protection changes layout.width.
+    if (presentation.selectedId) return;
+    const x = nativeInitialScrollX(layout, width, agents);
+    scrollOffset.current.x = x;
+    horizontal.current?.scrollTo({ x, animated: false });
+  }, [presentation.scope?.id, layout.width, width, presentation.selectedId]);
+  useEffect(() => {
+    scrollOffset.current.y = 0;
+    scroller.current?.scrollTo({ y: 0, animated: false });
+  }, [presentation.scope?.id]);
+  useEffect(() => {
+    // Reveal a new selection once. Layout/metadata publications after that must
+    // not recentre the graph over a manual pan.
+    const selectedId = presentation.selectedId;
+    if (!selectedId) { revealedSelection.current = null; return; }
+    if (selectedId === revealedSelection.current) return;
+    if (width <= 0 || height <= 0) return;
+    const node = layout.nodes.find(item => item.id === selectedId);
+    if (!node) return;
+    const target = nativeSelectionScroll(layout, node, width, height, scrollOffset.current);
+    revealedSelection.current = selectedId;
+    if (!target) return;
+    if (target.x !== scrollOffset.current.x) {
+      scrollOffset.current.x = target.x;
+      horizontal.current?.scrollTo({ x: target.x, animated: false });
+    }
+    if (target.y !== scrollOffset.current.y) {
+      scrollOffset.current.y = target.y;
+      scroller.current?.scrollTo({ y: target.y, animated: false });
+    }
+  }, [presentation.selectedId, layout, width, height]);
 
   const activate = (node: NativeGraphNode) => {
     if (node.kind === "project") onAction({ type: "focus", scope: { kind: "project", id: node.id } });
@@ -99,11 +152,15 @@ export function NativeOverview({ model, theme, presentation, visibility, onActio
   };
   const selection = selectionColour(theme);
   return <View testID="overview-native-graph" onLayout={event => {
-    const next = Math.floor(event.nativeEvent.layout.width);
-    if (next > 0 && next !== width) setWidth(next);
+    const nextWidth = Math.floor(event.nativeEvent.layout.width);
+    if (nextWidth > 0 && nextWidth !== width) setWidth(nextWidth);
+    const nextHeight = Math.floor(event.nativeEvent.layout.height);
+    if (nextHeight > 0 && nextHeight !== height) setHeight(nextHeight);
   }} style={{ flex: 1, minWidth: 0, minHeight: 0, backgroundColor: theme.background }}>
-    <ScrollView ref={scroller} testID="overview-native-scroll" style={{ flex: 1 }} contentContainerStyle={{ flexGrow: 1 }} nestedScrollEnabled>
-      <ScrollView ref={horizontal} horizontal scrollEnabled={layout.width > width + 1} showsHorizontalScrollIndicator={layout.width > width + 1} nestedScrollEnabled contentContainerStyle={{ minWidth: width }}>
+    <ScrollView ref={scroller} testID="overview-native-scroll" style={{ flex: 1 }} contentContainerStyle={{ flexGrow: 1 }} nestedScrollEnabled
+      scrollEventThrottle={16} onScroll={event => { scrollOffset.current.y = event.nativeEvent.contentOffset.y; }}>
+      <ScrollView ref={horizontal} horizontal scrollEnabled={layout.width > width + 1} showsHorizontalScrollIndicator={layout.width > width + 1} nestedScrollEnabled contentContainerStyle={{ minWidth: width }}
+        scrollEventThrottle={16} onScroll={event => { scrollOffset.current.x = event.nativeEvent.contentOffset.x; }}>
         <View testID="overview-native-canvas" style={{ width: layout.width, height: layout.height, position: "relative" }}>
           {layout.edges.flatMap(edge => edge.points.slice(1).map((point, index) => {
             const previous = edge.points[index]!;

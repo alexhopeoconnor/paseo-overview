@@ -88,6 +88,7 @@ export function OverviewScreen(props: OverviewScreenProps) {
   hostChoicesRef.current = hostChoices;
   const [actionError, setActionError] = useState("");
   const [renderError, setRenderError] = useState("");
+  const [nativeDetailsId, setNativeDetailsId] = useState<string | null>(null);
   const [fullscreenActive, setFullscreenActive] = useState(false);
   const [fullscreenSupported, setFullscreenSupported] = useState(false);
   const [fullscreenError, setFullscreenError] = useState("");
@@ -224,10 +225,23 @@ export function OverviewScreen(props: OverviewScreenProps) {
   const browser = Platform.OS === "web" && !renderError;
   const selected = view.model.nodes.find(node => node.id === presentation.selectedId);
   const closeDetails = useCallback(() => {
+    setNativeDetailsId(null);
     const id = current.current.presentation.selectedId;
     current.current.dispatch({ type: "select", id: null });
     if (id) renderer.current?.focusNode(id);
   }, []);
+  useEffect(() => {
+    // Native details stay tied to the graph selection; Back/filter/reconcile
+    // clearing or replacing the selection must not leave a stale modal target.
+    if (nativeDetailsId && selected?.id !== nativeDetailsId) setNativeDetailsId(null);
+  }, [nativeDetailsId, selected?.id]);
+  useEffect(() => { setNativeDetailsId(null); }, [props.host.id]);
+  const nativeAction = useCallback((action: PresentationAction) => {
+    // Tapping the real graph node opens details even when it is already the
+    // protected selection from an explicit Show reveal.
+    if (action.type === "select") setNativeDetailsId(action.id);
+    dispatch(action);
+  }, [dispatch]);
 
   // One coordinator per installation host. Host-list and filter changes feed it
   // without replacing the renderer or its retained presentation session.
@@ -407,17 +421,18 @@ export function OverviewScreen(props: OverviewScreenProps) {
         {empty ? <View pointerEvents="none" style={styles.empty}><Text style={{ color: theme.foreground, fontSize: 17 }}>{allOffline ? "No connected hosts" : "Your projects will appear here"}</Text></View> : null}
         {selected ? <View ref={card} testID="overview-details-popover" style={[styles.card, { backgroundColor: theme.surface, borderColor: theme.border }]}>{detailsFor(theme)}</View> : null}
       </> : visibilityReady ? <NativeOverview model={view.model} theme={theme} presentation={presentation} visibility={visibility}
-        onAction={dispatch} onInspectGroup={openInspectGroup}
+        onAction={nativeAction} onInspectGroup={openInspectGroup}
         emptyMessage={noProjectsSelected ? "No projects selected" : undefined}
         onShowAll={noProjectsSelected ? showAllProjects : undefined} /> :
         <View style={styles.loading}><Text accessibilityLiveRegion="polite" style={{ color: theme.muted, fontSize: 12 }}>Loading visibility…</Text></View>}
     </View>
     {inspectGroup ? <GroupMembers model={view.model} theme={theme} group={inspectGroup}
       onClose={closeInspectGroup}
-      onShowNode={id => { dispatch({ type: "select", id }); closeInspectGroup(); }}
+      onShowNode={id => { setNativeDetailsId(null); dispatch({ type: "select", id }); closeInspectGroup(); }}
       onExpand={() => { dispatch({ type: "expand-group", id: inspectGroup.id }); closeInspectGroup(); }}
       onOpenAgent={target => { closeInspectGroup(); openAgent(target); }} /> : null}
-    {!browser ? <Modal title="Agent details" open={!!selected} onOpenChange={open => { if (!open) closeDetails(); }}>
+    {!browser ? <Modal title="Agent details" open={!!selected && nativeDetailsId === selected.id}
+      onOpenChange={open => { if (!open && nativeDetailsId && nativeDetailsId === selected?.id) closeDetails(); }}>
       <Modal.Content scrollable={false} contentContainerStyle={{ padding: 0, gap: 0 }}>{detailsFor(hostTheme)}</Modal.Content>
     </Modal> : null}
   </View>;

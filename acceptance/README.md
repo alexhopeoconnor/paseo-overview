@@ -22,6 +22,13 @@ messages and IDs are synthetic; do not copy real chat or roster data here.
   visible packing changes. Native roster unloading remains distinct. Structured
   communication routes survive Background Off and are consumed on Pause,
   filtering, hiding and remounting instead of replaying later.
+  Geometry comparisons wait for an observed stable reference. The quiet-project
+  return check retains its monotonic and final-size assertions after enough
+  rendered animation time has elapsed; transform time is capped per frame.
+  These bounded readiness checks accommodate slow software-rendered frames.
+  They do not establish a 1.4-second wall-clock settling time or a frame within
+  150 milliseconds. Retain actual frame times and use the separate performance
+  runs to assess responsiveness.
 - `performance.cjs` connects to an explicitly supplied isolated hardware-browser
   CDP endpoint. It records frame intervals, browser main-thread/script work,
   resource counts and automated pointer-selection timing. It rejects software
@@ -66,6 +73,14 @@ messages and IDs are synthetic; do not copy real chat or roster data here.
   touch target. These are rendered component checks, not physical-device results.
   Communication metadata in this component fixture is supplied explicitly; the
   native screen does not enable the browser's activity timeline subscriptions.
+- `native-compact-touch.cjs` exercises Compact inspection at 320- and 390-pixel
+  widths, plus the single-row desktop header. It checks the visual viewport and
+  clipping ancestors, rather than treating DOM presence as visibility: controls
+  must fit, the empty-search message must be readable, and Show must reveal the
+  whole selected node. A subsequent metadata update must preserve a manual pan.
+  Search, focus restoration, correct-host chat callbacks, separate expansion and
+  All mode are also checked. This runner uses an SDK Modal stand-in; actual host
+  modal and OverviewScreen selection behaviour require the exact-package checks.
 - `native-interaction.cjs` runs the same native components without a DOM or
   Three.js. Native primitives and animation scheduling are mocked so phase
   continuity, obsolete callbacks, visibility, AppState, reduced motion and
@@ -104,6 +119,11 @@ messages and IDs are synthetic; do not copy real chat or roster data here.
   the host API. Recovery failure labels are covered
   with controlled observation/component fixtures; this runner does not introduce
   another host archive-failure implementation or claim to retest its internals.
+  Reload checks verify that the session visibility override resets to the saved
+  default before explicitly restoring Classic for the legacy inventory checks.
+  The required long-response preview waits for the current timeline subscription
+  acknowledgement and requires a visible, hit-testable bounded bubble. Earlier
+  preview misses remain evidence; this readiness condition is not a product fix.
 
 Browser screenshots and JSON results go under `/out` in the container, or the
 path selected by `OVERVIEW_ACCEPTANCE_OUTPUT`. Keep outputs outside Git. Chromium

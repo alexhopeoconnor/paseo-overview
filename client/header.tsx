@@ -478,7 +478,7 @@ export function OverviewHeader({
   </View>;
 
   return <View testID="overview-header" style={[styles.header, { borderBottomColor: theme.border, paddingHorizontal: compact ? 10 : 16 }]}>
-    <View style={[styles.toolbar, { minHeight: compact ? 44 : 40 }]}>
+    <View style={[styles.toolbar, compact ? styles.compactToolbar : null, { minHeight: compact ? 44 : 40 }]}>
       {scope ? <ToolbarButton theme={theme} compact={compact} testID="overview-back" label={scope.kind === "workspace" ? "Back to project" : "All projects"} icon="ChevronLeft" onPress={onBack} /> : null}
       <View style={styles.dropdownAnchor}>
         <ToolbarButton ref={hostTrigger} theme={theme} compact={compact} testID="overview-host-filter" label={`Host: ${hostTriggerLabel}${hostIssues.length ? `. ${hostIssues.map(issue => `${issue.label} ${issue.status}`).join(", ")}` : ""}`}
@@ -495,27 +495,29 @@ export function OverviewHeader({
           maxWidth={compact ? 96 : 190} active={openMenu === "filter"} onPress={openFilter} />
         {!compact && openMenu === "filter" ? filterPanel : null}
       </View>
-      {scope ? <View testID="overview-scope-breadcrumb" style={styles.scopeBreadcrumb}>
+      {scope ? <View testID="overview-scope-breadcrumb" style={[styles.scopeBreadcrumb, compact ? styles.compactBreadcrumb : null]}>
         <Text testID="overview-scope-title" numberOfLines={1} ellipsizeMode="tail" style={[styles.breadcrumb, { color: theme.foreground }]}>{projectLabel}</Text>
       </View> : null}
-      <View style={styles.spacer} />
-      <ToolbarButton theme={theme} compact={compact} testID="overview-motion" label={motion ? "Pause animation" : "Resume animation"}
-        icon={motion ? "Pause" : "Play"} text={compact ? undefined : motion ? "Pause" : "Resume"} active={!motion} onPress={onMotion} />
-      {visibility ? <View style={styles.dropdownAnchor}>
-        <ToolbarButton ref={visibilityTrigger} theme={theme} compact={compact} testID="overview-visibility" label="Visibility"
-          icon="Eye" text={compact ? undefined : "Visibility"} active={openMenu === "visibility"}
-          onPress={() => setOpenMenu(open => open === "visibility" ? null : "visibility")} />
-        {!compact && openMenu === "visibility" ? <View ref={menu} style={styles.appearanceAnchor}>{visibilityPanel}</View> : null}
-      </View> : null}
-      {appearance ? <View style={styles.dropdownAnchor}>
-        <ToolbarButton ref={appearanceTrigger} theme={theme} compact={compact} testID="overview-appearance" label="Quick appearance"
-          icon="Palette" text={compact ? undefined : "Appearance"} active={openMenu === "appearance"}
-          onPress={() => setOpenMenu(open => open === "appearance" ? null : "appearance")} />
-        {!compact && openMenu === "appearance" ? <View ref={menu} style={styles.appearanceAnchor}>{appearancePanel}</View> : null}
-      </View> : null}
-      {fullscreen ? <ToolbarButton theme={theme} compact={compact} testID="overview-fullscreen"
-        label={fullscreen.active ? "Exit fullscreen" : "Fullscreen graph"} icon={fullscreen.active ? "Minimize" : "Maximize"}
-        text={compact ? undefined : fullscreen.active ? "Exit" : "Fullscreen"} active={fullscreen.active} onPress={fullscreen.toggle} /> : null}
+      {compact ? null : <View style={styles.spacer} />}
+      <View style={[styles.toolbarActions, compact ? styles.compactActions : null]}>
+        <ToolbarButton theme={theme} compact={compact} testID="overview-motion" label={motion ? "Pause animation" : "Resume animation"}
+          icon={motion ? "Pause" : "Play"} text={compact ? undefined : motion ? "Pause" : "Resume"} active={!motion} onPress={onMotion} />
+        {visibility ? <View style={styles.dropdownAnchor}>
+          <ToolbarButton ref={visibilityTrigger} theme={theme} compact={compact} testID="overview-visibility" label="Visibility"
+            icon="Eye" text={compact ? undefined : "Visibility"} active={openMenu === "visibility"}
+            onPress={() => setOpenMenu(open => open === "visibility" ? null : "visibility")} />
+          {!compact && openMenu === "visibility" ? <View ref={menu} style={styles.appearanceAnchor}>{visibilityPanel}</View> : null}
+        </View> : null}
+        {appearance ? <View style={styles.dropdownAnchor}>
+          <ToolbarButton ref={appearanceTrigger} theme={theme} compact={compact} testID="overview-appearance" label="Quick appearance"
+            icon="Palette" text={compact ? undefined : "Appearance"} active={openMenu === "appearance"}
+            onPress={() => setOpenMenu(open => open === "appearance" ? null : "appearance")} />
+          {!compact && openMenu === "appearance" ? <View ref={menu} style={styles.appearanceAnchor}>{appearancePanel}</View> : null}
+        </View> : null}
+        {fullscreen ? <ToolbarButton theme={theme} compact={compact} testID="overview-fullscreen"
+          label={fullscreen.active ? "Exit fullscreen" : "Fullscreen graph"} icon={fullscreen.active ? "Minimize" : "Maximize"}
+          text={compact ? undefined : fullscreen.active ? "Exit" : "Fullscreen"} active={fullscreen.active} onPress={fullscreen.toggle} /> : null}
+      </View>
     </View>
     <View testID="overview-status" style={styles.metaRow}>
       <Text testID="overview-scope-counts" style={[styles.counts, { color: theme.muted }]}>{counts}</Text>
@@ -550,13 +552,19 @@ export function OverviewHeader({
 
 const styles = StyleSheet.create({
   header: { paddingTop: 4, paddingBottom: 5, gap: 3, borderBottomWidth: 1, zIndex: 30 },
-  toolbar: { flexDirection: "row", alignItems: "center", gap: 6 },
+  toolbar: { flexDirection: "row", alignItems: "center", columnGap: 6 },
+  // Compact context and actions wrap as whole rows; the action cluster stays
+  // together so every 44px control remains reachable at phone widths.
+  compactToolbar: { flexWrap: "wrap", rowGap: 3 },
+  toolbarActions: { flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 1 },
+  compactActions: { flexShrink: 0, marginLeft: "auto" },
   toolbarControl: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6,
     paddingHorizontal: 8, borderRadius: 9, borderWidth: 1, flexShrink: 1 },
-  toolbarText: { fontSize: 12, fontWeight: "600", flexShrink: 1 },
+  toolbarText: { fontSize: 12, fontWeight: "600", flexShrink: 1, minWidth: 0 },
   controlPressed: { transform: [{ scale: 0.97 }] },
   dropdownAnchor: { position: "relative" },
   scopeBreadcrumb: { flexShrink: 1, minWidth: 0, maxWidth: 220, paddingHorizontal: 2 },
+  compactBreadcrumb: { maxWidth: 96 },
   spacer: { flex: 1, minWidth: 4 },
   metaRow: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", columnGap: 10, rowGap: 1, paddingHorizontal: 2 },
   breadcrumb: { fontSize: 11, lineHeight: 15, flexShrink: 1, maxWidth: "100%" },
