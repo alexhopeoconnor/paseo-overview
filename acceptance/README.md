@@ -173,6 +173,14 @@ behavior. Set:
 - `OVERVIEW_EXPECT_RUNTIME_VERSION`: exact daemon version.
 - `OVERVIEW_EXPECT_PACKAGE_SHA256`: retained package SHA256.
 - `OVERVIEW_EXPECT_CHAT_PREVIEW_SETTINGS`: `required` or `not-applicable`.
+- `OVERVIEW_EXPECT_CLIENT_APPROVAL`: `required` for a host with the client-execution approval sheet, or `not-present` for a host without that feature.
+- `OVERVIEW_TEST_ROLLBACK_PLUGIN_DIR`: read-only directory containing the previous approved payload. Supply it for release acceptance to exercise both revisions against the same saved Visibility and Appearance documents.
+- `OVERVIEW_EXPECT_ROLLBACK`: set to `required` for a release run so a missing predecessor fails the check.
+
+For the supported workstation packages, use `required` for chat previews on
+both hosts. Set client approval to `not-present` on `0.17.6-workstation.2` and
+`required` on `0.19.0-workstation.1`. On the latter the harness exercises the
+approval sheet for the exact plugin and serving host in its isolated browser.
 
 Every run requires the expectation values. The harness hashes the package before
 starting the daemon and fails on mismatch, then reads the prepared directory's
@@ -203,10 +211,14 @@ docker run --rm --init --user "$(id -u):$(id -g)" --network none --shm-size 2g \
   --mount "type=bind,src=$OVERVIEW_SOURCE,dst=/plugin-source,readonly" \
   --mount "type=bind,src=$OVERVIEW_TEST_DEB,dst=/inputs/package.deb,readonly" \
   --mount "type=bind,src=$overview_plugin,dst=/plugin-dir,readonly" \
+  --mount "type=bind,src=$OVERVIEW_PREVIOUS_PAYLOAD,dst=/previous-plugin,readonly" \
   --env OVERVIEW_TEST_PLUGIN_DIR=/plugin-dir \
+  --env OVERVIEW_TEST_ROLLBACK_PLUGIN_DIR=/previous-plugin \
+  --env OVERVIEW_EXPECT_ROLLBACK=required \
   --env "OVERVIEW_EXPECT_RUNTIME_VERSION=$OVERVIEW_EXPECT_RUNTIME_VERSION" \
   --env "OVERVIEW_EXPECT_PACKAGE_SHA256=$OVERVIEW_EXPECT_PACKAGE_SHA256" \
   --env OVERVIEW_EXPECT_CHAT_PREVIEW_SETTINGS=required \
+  --env "OVERVIEW_EXPECT_CLIENT_APPROVAL=$OVERVIEW_EXPECT_CLIENT_APPROVAL" \
   --mount "type=bind,src=$overview_output,dst=/out" \
   --mount type=bind,src=/usr/share/fonts,dst=/usr/share/fonts,readonly \
   --env XDG_CACHE_HOME=/tmp/cache --env PLAYWRIGHT_BROWSERS_PATH=/cache/playwright \
@@ -346,7 +358,78 @@ Firefox performance. Keep affected-Firefox acceptance and the transient green
 background explicitly pending when they have not been observed. Bind final
 evidence to the signed source, prepared plugin payload and exact host package.
 
+### Compact visibility comparison
+
+Use the same revision of the three `compact-profile-*` files for the baseline
+and candidate. Build each pair of bundles from the corresponding verified
+artifact's `payload/`. Use the original `test/fixtures/delegation-routing.json`
+from the signed source. It contains the 210-node managed and 258-node full
+catalogues. The runner checks its checksum.
+
+```sh
+node acceptance/compact-profile-build.cjs \
+  --source="$PAYLOAD" --source-id="$ARTIFACT_ID" --fixture="$FIXTURE" \
+  --output="$BUNDLE_DIR" --esbuild="$ESBUILD_MODULE"
+```
+
+The builder writes separate timing and diagnostic bundles. Run each in a
+private browser profile with the same headless browser, CPU and memory limits,
+1196 × 996 viewport, DPR 1, paused motion and background off. Keep each result
+directory and the bundle manifest. For example, use the following environment
+for the candidate timing run.
+
+```sh
+OVERVIEW_PROFILE_BUNDLE="$BUNDLE_DIR/timing.js" \
+OVERVIEW_PROFILE_BUNDLE_SHA256="$TIMING_SHA" \
+OVERVIEW_PROFILE_FIXTURE="$FIXTURE" \
+OVERVIEW_PROFILE_BROWSER="$BROWSER" \
+OVERVIEW_PROFILE_BROWSER_SHA256="$BROWSER_SHA" \
+OVERVIEW_PROFILE_OUTPUT="$NEW_RESULT_DIR" \
+OVERVIEW_PROFILE_MODE=compact OVERVIEW_PROFILE_KIND=timing \
+OVERVIEW_PROFILE_WARMUPS=1 OVERVIEW_PROFILE_REPETITIONS=3 \
+node acceptance/compact-profile-run.cjs
+```
+
+Run the original release in Classic. For planner counts, select
+`diagnostic.js`, its hash and `OVERVIEW_PROFILE_KIND=diagnostic` in a separate
+invocation. Record the actual target IDs, catalogue size, displayed agents
+and groups, synchronous duration and time through two frames. A routine event
+on an already folded member in default Compact must preserve the group and
+execute zero layout and delegation-planning calls. Measure metadata updates,
+urgent regrouping and explicit expansion separately. Three timing samples
+support a small matched comparison and do not characterize tail latency under
+live load. Record affected-Firefox observations with the serving host and
+browser device.
+
 ### Reference measurements
+
+The 4 December 2026 comparison used the 0.11.4 Classic renderer at
+`dc6a7752` and the pre-sign 0.12.0 Compact renderer. Both used the same
+sanitized capture, adapter and 141 bundled dependency files. Timing runs used
+one warmup and three measured rounds on the same laptop with headless
+Chromium, SwiftShader, motion paused and background off. A separate run counted
+layout and delegation-planner calls.
+
+| Action | Classic median, synchronous ms | Compact median, synchronous ms | Compact layout / delegation calls |
+| --- | ---: | ---: | ---: |
+| Open 210-agent managed graph | 6,585.6 | 1,476.6 | 1 / 1 |
+| Open 258-agent graph including provider-native agents | 6,507.3 | 2,460.6 | 1 / 1 |
+| Routine event on the same collapsed member | 5,074.2 | 0.6 | 0 / 0 |
+| Metadata update | 41.0 | 38.3 | 1 / 0 |
+| Urgent event on the same hidden member | 4,565.7 | 2,073.5 | 1 / 1 |
+
+In the 210-agent graph, Compact displayed 52 individual agents and 35 groups,
+compared with 205 individual agents and two groups in Classic. In the
+258-agent graph the counts were 51 and 39 in Compact, and 206 and 13 in
+Classic. The catalogue retained every agent in both modes. Both visible-event
+medians were 0.8 ms, using different visible agents. Compact expanded and
+collapsed a 16-member group in 2,038.6 and 2,245.7 ms respectively. Classic
+expanded and collapsed a two-member group in 4,903.4 and 4,401.2 ms.
+
+Opening and deliberate regrouping still occupied the main thread for seconds.
+The Classic metadata samples included a 6,921.8 ms outlier. Load differed
+between runs and both runs experienced CPU throttling. Production Firefox,
+GPU presentation and time to paint require separate observations.
 
 The 2026-12-02 captured six-state comparison used baseline `c6e4d31` and
 deployed source `52834c6`. Both ran serially with the same fixture, harness,

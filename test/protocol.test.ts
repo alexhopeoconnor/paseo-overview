@@ -119,16 +119,21 @@ describe("packaged acceptance expectations", () => {
     OVERVIEW_EXPECT_RUNTIME_VERSION: "0.15.2-workstation.1",
     OVERVIEW_EXPECT_PACKAGE_SHA256: "a".repeat(64),
     OVERVIEW_EXPECT_CHAT_PREVIEW_SETTINGS: "required",
+    OVERVIEW_EXPECT_CLIENT_APPROVAL: "required",
   };
 
   it.each(["0.15.2-alex.10", "0.15.2-workstation.1", "0.16.0-workstation.2"])("requires the selected checks independently of runtime branding: %s", runtimeVersion => {
     expect(readExpectation({ ...baseline, OVERVIEW_EXPECT_RUNTIME_VERSION: runtimeVersion })).toEqual({
       runtimeVersion, packageSha256: baseline.OVERVIEW_EXPECT_PACKAGE_SHA256, chatPreviewSettings: "required",
+      clientApproval: "required",
     });
   });
 
-  it("records an explicit exclusion for a package without the setting", () => {
-    expect(readExpectation({ ...baseline, OVERVIEW_EXPECT_RUNTIME_VERSION: "0.15.2-alex.9", OVERVIEW_EXPECT_CHAT_PREVIEW_SETTINGS: "not-applicable" }).chatPreviewSettings).toBe("not-applicable");
+  it("records explicit client approval and chat-preview exclusions independently", () => {
+    const result = readExpectation({ ...baseline, OVERVIEW_EXPECT_RUNTIME_VERSION: "0.15.2-alex.9",
+      OVERVIEW_EXPECT_CHAT_PREVIEW_SETTINGS: "not-applicable", OVERVIEW_EXPECT_CLIENT_APPROVAL: "not-present" });
+    expect(result.clientApproval).toBe("not-present");
+    expect(result.chatPreviewSettings).toBe("not-applicable");
   });
 
   it.each(Object.keys(baseline))("rejects a missing %s", key => {
@@ -141,6 +146,7 @@ describe("packaged acceptance expectations", () => {
     ["OVERVIEW_EXPECT_RUNTIME_VERSION", "latest"],
     ["OVERVIEW_EXPECT_PACKAGE_SHA256", "a".repeat(63)],
     ["OVERVIEW_EXPECT_CHAT_PREVIEW_SETTINGS", "optional"],
+    ["OVERVIEW_EXPECT_CLIENT_APPROVAL", "maybe"],
   ])("rejects an invalid %s", (key, value) => {
     expect(() => readExpectation({ ...baseline, [key]: value })).toThrow();
   });

@@ -1,10 +1,13 @@
 import type { OverviewModel, OverviewNode } from "../shared/model";
 import { buildOwnershipIndex } from "./normalize";
 import { hasError, needsInput } from "./status";
+import type { OverviewVisibility } from "../shared/settings";
 import { unassignedScopeId, type OverviewScope } from "../shared/presentation";
 import { hostForDisplayId } from "../shared/hosts";
-import { collapseLabel, inactiveGroups, type CollapseOptions, type InactiveGroup } from "./collapse";
+import { collapseLabel, inactiveGroupLabel, inactiveGroups, type CollapseOptions, type InactiveGroup } from "./collapse";
 import { agentRole, type AgentRole } from "./identity";
+import { attentionProminent, type SemanticRole } from "./visibility";
+import type { GroupPreferences } from "../shared/presentation";
 import { nodeAppearance } from "./appearance";
 
 export const nativeUnassignedScope = (hostId: string): OverviewScope => ({ kind: "unassigned", id: unassignedScopeId(hostId) });
@@ -29,7 +32,7 @@ export interface NativeGraphLayout {
   nodes: readonly NativeGraphNode[]; edges: readonly NativeGraphEdge[];
   groups: readonly InactiveGroup[];
 }
-export interface NativeSummary { working: number; waiting: number; errors: number; unread: number; managed: number; native: number }
+export interface NativeSummary { working: number; waiting: number; errors: number; unread: number; unreadPrimary: number; unreadSubagent: number; managed: number; native: number }
 
 /** Initially show the workspace together with its busiest direct agent. */
 export function nativeInitialScrollX(layout: NativeGraphLayout, viewport: number, agents: ReadonlyMap<string, OverviewNode>): number {
@@ -49,8 +52,40 @@ export function nativeInitialScrollX(layout: NativeGraphLayout, viewport: number
   return Math.max(0, Math.min(layout.width - viewport, centre - viewport / 2));
 }
 
-export function nativeSummary(node: NativeGraphNode, agents: ReadonlyMap<string, OverviewNode>): NativeSummary {
-  const total: NativeSummary = { working: 0, waiting: 0, errors: 0, unread: 0, managed: 0, native: 0 };
+export interface NativeLayoutInputs {
+  model: OverviewModel;
+  scope: NativeFocus;
+  width: number;
+  groups: GroupPreferences;
+  protectedIds: ReadonlySet<string>;
+  visibility: OverviewVisibility;
+  hostSignature: string;
+}
+
+export function nativeLayoutInputs(
+  model: OverviewModel, scope: NativeFocus, width: number, groups: GroupPreferences,
+  protectedIds: ReadonlySet<string>, visibility: OverviewVisibility,
+): NativeLayoutInputs {
+  return {
+    model, scope, width, groups, protectedIds, visibility,
+    hostSignature: model.hosts.map(host => `${host.id}\u0000${host.label}\u0000${host.connection}`).join("\u0001"),
+  };
+}
+
+export function sameNativeLayoutInputs(left: NativeLayoutInputs, right: NativeLayoutInputs): boolean {
+  return left.model.projects === right.model.projects && left.model.workspaces === right.model.workspaces
+    && left.model.nodes === right.model.nodes && left.model.edges === right.model.edges
+    && left.hostSignature === right.hostSignature && left.scope?.kind === right.scope?.kind
+    && left.scope?.id === right.scope?.id && left.width === right.width && left.groups === right.groups
+    && left.protectedIds === right.protectedIds && left.visibility.mode === right.visibility.mode
+    && left.visibility.groupWorkspaceAgents === right.visibility.groupWorkspaceAgents
+    && left.visibility.subagentUnread === right.visibility.subagentUnread
+    && left.visibility.mainAgentUnread === right.visibility.mainAgentUnread
+    && left.visibility.routineActivity === right.visibility.routineActivity;
+}
+
+export function nativeSummary(node: NativeGraphNode, agents: ReadonlyMap<string, OverviewNode>, roles?: ReadonlyMap<string, SemanticRole>, visibility?: OverviewVisibility): NativeSummary {
+  const total: NativeSummary = { working: 0, waiting: 0, errors: 0, unread: 0, unreadPrimary: 0, unreadSubagent: 0, managed: 0, native: 0 };
   for (const id of new Set(node.activityIds)) {
     const agent = agents.get(id); if (!agent) continue;
     if (agent.kind === "agent") total.managed++; else total.native++;
@@ -58,7 +93,12 @@ export function nativeSummary(node: NativeGraphNode, agents: ReadonlyMap<string,
     if (hasError(agent)) total.errors++;
     else if (needsInput(agent)) total.waiting++;
     else if (agent.state === "working") total.working++;
-    else if (agent.attention && agent.attentionReason === "finished") total.unread++;
+    else if (agent.attention && agent.attentionReason === "finished") {
+      const role = roles?.get(id) ?? (agent.kind === "provider-subagent" || agent.parentId ? "subordinate" : "primary");
+      if (role === "subordinate") total.unreadSubagent++;
+      else if (role === "primary") total.unreadPrimary++;
+      if (attentionProminent(agent, role, visibility)) total.unread++;
+    }
   }
   return total;
 }
@@ -165,7 +205,7 @@ export function nativeGraphLayout(model: OverviewModel, requested: NativeFocus, 
         result.push({ definition, children: visit(definition) });
       }
       const group = byParent.get(owner.id);
-      if (group && !group.expanded) result.push({ definition: { id: group.id, hostId: owner.hostId, kind: "completed-group", label: `${group.memberIds.length} inactive`, parentId: owner.id,
+      if (group && !group.expanded) result.push({ definition: { id: group.id, hostId: owner.hostId, kind: "completed-group", label: inactiveGroupLabel(group), parentId: owner.id,
         projectId: owner.projectId, workspaceId: owner.workspaceId, memberIds: group.memberIds, inactiveGroup: group, activityIds: group.memberIds }, children: [] });
       return result.sort((a, b) => a.definition.id.localeCompare(b.definition.id));
     };

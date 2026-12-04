@@ -82,7 +82,7 @@ export function normalise(input: {
           ? displayId(hostId, "native", parentId, child.parentSubagentId) : parent.id,
         label: child.title || child.description || "Subagent", provider: child.provider,
         state: child.status === "running" ? "working" : child.status === "failed" ? "error"
-          : child.status === "canceled" ? "canceled" : "finished",
+          : child.status === "canceled" ? "canceled" : child.status === "completed" ? "finished" : "unknown",
         attention: child.status === "failed", attentionReason: child.status === "failed" ? "error" : null,
         detail: child.subtitle || child.description || undefined,
         freshness: input.freshness && input.freshness !== "current" ? input.freshness : roster.freshness ?? "current",

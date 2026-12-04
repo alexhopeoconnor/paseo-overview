@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { nativeGraphLayout, nativeInitialScrollX, nativeSummary, nativeUnassignedScope, type NativeGraphLayout } from "../client/native-layout";
+import { nativeGraphLayout, nativeInitialScrollX, nativeLayoutInputs, nativeSummary, nativeUnassignedScope, sameNativeLayoutInputs, type NativeGraphLayout } from "../client/native-layout";
 import { projectView } from "../client/project-filter";
 import { unassignedScopeId } from "../shared/presentation";
 import { StableLayout } from "../client/layout";
 import { rectsOverlap, segmentIntersectsRect, segmentsCross } from "../client/geometry";
 import type { OverviewHostState, OverviewModel, OverviewNode } from "../shared/model";
+import { DEFAULT_VISIBILITY, type OverviewVisibility } from "../shared/settings";
 
 const hostId = "host";
 const hostState = (id = hostId, connection: OverviewHostState["connection"] = "connected"): OverviewHostState => ({
@@ -108,6 +109,17 @@ describe("native spatial ownership graph", () => {
     for (const edge of expanded.edges) expect(edge.points.slice(1).some((point, index) =>
       segmentIntersectsRect(edge.points[index]!, point, parent.controlBounds!))).toBe(false);
   });
+  it("matches Compact workspace singleton grouping and leaves Classic ungrouped", () => {
+    const model = fixture();
+    const compact = nativeGraphLayout(model, { kind: "workspace", id: "w0" }, 360, { visibility: { ...DEFAULT_VISIBILITY } });
+    const group = compact.groups.find(item => item.parentId === "w0")!;
+    expect(group.memberIds).toEqual(["a0"]);
+    expect(compact.nodes.find(node => node.id === group.id)?.kind).toBe("completed-group");
+    const classic = nativeGraphLayout(model, { kind: "workspace", id: "w0" }, 360, { visibility: { ...DEFAULT_VISIBILITY, mode: "classic" } });
+    expect(classic.groups).toEqual([]);
+    expect(classic.nodes.some(node => node.id === "a0")).toBe(true);
+  });
+
   it("keeps positive background work and archive recovery out of inactive groups", () => {
     const model = fixture();
     model.nodes = [...model.nodes,
@@ -203,5 +215,36 @@ describe("native spatial ownership graph", () => {
     const focused = nativeGraphLayout(unassigned.model, nativeUnassignedScope(hostId), 360);
     expect(focused.nodes.map(node => node.id)).toEqual([unassignedScopeId(hostId), "loose"]);
     valid(roots); valid(focused);
+  });
+});
+
+
+describe("Compact native visibility", () => {
+  const compact = (overrides: Partial<OverviewVisibility> = {}): OverviewVisibility => ({ ...DEFAULT_VISIBILITY, ...overrides });
+
+  it("memoizes native geometry across event-only models but not status or host-label changes", () => {
+    const model = fixture();
+    const options = { groups: new Map(), protectedIds: new Set<string>(), visibility: { ...DEFAULT_VISIBILITY } };
+    const base = nativeLayoutInputs(model, null, 360, options.groups, options.protectedIds, options.visibility);
+    const eventOnly = { ...model, revision: model.revision + 1, events: [{ id: "event", hostId, nodeId: "a0", kind: "message" as const, timestamp: 1 }] };
+    expect(sameNativeLayoutInputs(base, nativeLayoutInputs(eventOnly, null, 360, options.groups, options.protectedIds, options.visibility))).toBe(true);
+    const changed = { ...model, nodes: model.nodes.map(node => ({ ...node, state: "working" as const })) };
+    expect(sameNativeLayoutInputs(base, nativeLayoutInputs(changed, null, 360, options.groups, options.protectedIds, options.visibility))).toBe(false);
+    const renamedHost = { ...model, hosts: model.hosts.map(host => ({ ...host, label: "Renamed host" })) };
+    expect(sameNativeLayoutInputs(base, nativeLayoutInputs(renamedHost, null, 360, options.groups, options.protectedIds, options.visibility))).toBe(false);
+  });
+
+  it("groups a singleton workspace agent in Compact and leaves Classic unchanged", () => {
+    const model = fixture();
+    model.nodes = model.nodes.map(node => ({ ...node, state: "closed" as const }));
+    const compactLayout = nativeGraphLayout(model, { kind: "workspace", id: "w0" }, 360, { visibility: compact() });
+    const group = compactLayout.groups.find(item => item.parentId === "w0")!;
+    expect(group.memberIds).toEqual(["a0"]);
+    expect(compactLayout.nodes.find(node => node.id === group.id)?.kind).toBe("completed-group");
+    expect(compactLayout.nodes.some(node => node.id === "a0")).toBe(false);
+    valid(compactLayout);
+    const classic = nativeGraphLayout(model, { kind: "workspace", id: "w0" }, 360, { visibility: compact({ mode: "classic" }) });
+    expect(classic.groups).toEqual([]);
+    expect(classic.nodes.some(node => node.id === "a0")).toBe(true);
   });
 });

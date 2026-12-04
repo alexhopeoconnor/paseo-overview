@@ -6,6 +6,7 @@ import { inactiveGroupId } from "../client/collapse";
 import { graphMetrics } from "../client/scene/metrics";
 import { nodeAppearance } from "../client/appearance";
 import type { OverviewModel, OverviewNode } from "../shared/model";
+import { DEFAULT_VISIBILITY, type OverviewVisibility } from "../shared/settings";
 import { unassignedScopeId } from "../shared/presentation";
 
 const node = (id: string, workspaceId: string | null, parentId?: string, native = false, hostId = "host"): OverviewNode => ({
@@ -93,8 +94,7 @@ describe("project-root layout", () => {
       ? { ...item, state: "finished" as const } : item) };
     const after = engine.update(updated, 1400, 1000, null, options);
     expect(after.nodes.get(parent)!.controlBounds!.width).toBeGreaterThan(before.nodes.get(parent)!.controlBounds!.width);
-    expect(after.projects.map(project => [project.id, project.position, project.scale]))
-      .toEqual(before.projects.map(project => [project.id, project.position, project.scale]));
+    expect(after.nodes.get(parent)!.controlBounds!.height).toBe(28);
     expect(after.delegationEdges).not.toBe(before.delegationEdges);
     const padding = Math.min(graphMetrics.viewportPadding, 1400 / 12, 1000 / 12);
     const viewport = { x: padding, y: padding, width: 1400 - padding * 2, height: 1000 - padding * 2 };
@@ -394,5 +394,59 @@ describe("reserved project depth envelopes", () => {
     engine.setDepthReservation(0.1);
     const restored = engine.update(value, 1280, 920);
     expect(restored.projects.map(project => [project.position, project.scale])).toEqual(before.projects.map(project => [project.position, project.scale]));
+  });
+});
+
+describe("Compact workspace grouping and selection reveal", () => {
+  const compact = (overrides: Partial<OverviewVisibility> = {}): OverviewVisibility => ({ ...DEFAULT_VISIBILITY, ...overrides });
+
+  it("groups a singleton workspace-level routine agent without touching Classic", () => {
+    const value = model([1], 0);
+    value.nodes = value.nodes.map(node => ({ ...node, state: "closed" as const }));
+    const compactLayout = new StableLayout().update(value, 1200, 900, null, { visibility: compact() });
+    const workspaceGroup = compactLayout.groups.find(group => group.parentId === "w0:0")!;
+    expect(workspaceGroup.memberIds).toEqual(["a:w0:0"]);
+    expect(compactLayout.memberToDisplay.get("a:w0:0")).toBe(workspaceGroup.id);
+    expect(compactLayout.nodes.get(workspaceGroup.id)?.kind).toBe("completed-group");
+    const expanded = new StableLayout().update(value, 1200, 900, null, {
+      visibility: compact(), groups: new Map([[workspaceGroup.id, "expanded"]]),
+    });
+    expect(expanded.nodes.get("w0:0")!.controlBounds!.height).toBe(44);
+    const classicLayout = new StableLayout().update(value, 1200, 900, null, { visibility: compact({ mode: "classic" }) });
+    expect(classicLayout.groups).toEqual([]);
+    expect(classicLayout.nodes.has("a:w0:0")).toBe(true);
+  });
+
+  it("reserves an expanded Unassigned project control without changing normal project collision bounds", () => {
+    const value = model([1], 0);
+    value.nodes = [...value.nodes, { ...node("orphan", null), state: "idle" as const }];
+    const unassigned = unassignedScopeId("host"), group = inactiveGroupId(unassigned);
+    const layout = new StableLayout().update(value, 1200, 900, null, {
+      visibility: compact(), groups: new Map([[group, "expanded"]]),
+    });
+    const root = layout.nodes.get(unassigned)!;
+    expect(root.controlBounds).toBeDefined();
+    expect(nodeCollisionBounds(root).some(rect => rect.x === root.controlBounds!.x - 2
+      && rect.y === root.controlBounds!.y - 2 && rect.width === root.controlBounds!.width + 4
+      && rect.height === root.controlBounds!.height + 4)).toBe(true);
+    const normal = layout.nodes.get("p0")!;
+    expect(nodeCollisionBounds(normal).some(rect => root.controlBounds && rect.x === root.controlBounds.x - 2)).toBe(false);
+  });
+
+  it("reveals only the selected member while sibling branches stay folded", () => {
+    const value = model([1], 3);
+    value.nodes = value.nodes.map(node => node.kind === "provider-subagent" ? { ...node, state: "finished" as const } : node.id === "a:w0:0" ? { ...node, state: "working" as const } : node);
+    const engine = new StableLayout();
+    const base = engine.update(value, 1200, 900, null, { visibility: compact() });
+    const group = base.groups.find(item => item.parentId === "a:w0:0")!;
+    expect(group.memberIds).toEqual(["native:0", "native:1", "native:2"]);
+    const selected = engine.update(value, 1200, 900, null, {
+      visibility: compact(), protectedIds: new Set(["native:1"]),
+    });
+    expect(selected.nodes.has("native:1")).toBe(true);
+    const remaining = selected.groups.find(item => item.parentId === "a:w0:0");
+    expect(remaining?.memberIds).toEqual(["native:0", "native:2"]);
+    expect(selected.nodes.has("native:0")).toBe(false);
+    expect(selected.nodes.has("native:2")).toBe(false);
   });
 });

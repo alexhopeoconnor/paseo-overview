@@ -25,8 +25,10 @@ export const collapseControlFont = "600 11px system-ui, sans-serif";
 export interface CollapseControlMetrics { width: number; height: number }
 
 /** Browser layout supplies actual text measurement; headless geometry uses a conservative fallback. */
-export function collapseControlMetrics(count: number, measureText: (text: string) => number = text => text.length * 7): CollapseControlMetrics {
-  return { width: Math.ceil(measureText(collapseLabel(count))) + 18, height: 28 };
+export function collapseControlMetrics(count: number, measureText: (text: string) => number = text => text.length * 7, touch = false): CollapseControlMetrics {
+  return touch
+    ? { width: Math.max(44, Math.ceil(measureText(collapseLabel(count))) + 18), height: 44 }
+    : { width: Math.ceil(measureText(collapseLabel(count))) + 18, height: 28 };
 }
 
 export function nodeFootprint(kind: LayoutNodeKind, role?: AgentRole): NodeFootprint {

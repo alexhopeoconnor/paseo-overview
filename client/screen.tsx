@@ -5,11 +5,12 @@ import { AppState, Platform, Pressable, StyleSheet, Text, View } from "react-nat
 import type { OverviewHostSummary } from "../shared/model";
 import { canonicalProjectFilter, type OverviewPresentation, type PresentationAction } from "../shared/presentation";
 import type { AgentTarget, FloatingCardPositioner, OverviewAnchor, OverviewFullscreen, OverviewMountOptions, OverviewRenderInput, OverviewRenderer, OverviewTheme } from "../shared/renderer";
-import { DEFAULT_APPEARANCE, overviewAppearance, type OverviewAppearance } from "../shared/settings";
+import { DEFAULT_APPEARANCE, DEFAULT_VISIBILITY, overviewAppearance, overviewVisibility, type OverviewAppearance, type OverviewVisibility } from "../shared/settings";
 import { emptyOverviewModel, isHostAuthoritative } from "../shared/hosts";
 import { AgentDetails } from "./agent-details";
 import { resolvedOverviewTheme } from "./appearance-policy";
 import { selectionColour } from "./appearance";
+import { GroupMembers } from "./group-members";
 import { OverviewHeader } from "./header";
 import { createOverviewHosts } from "./hosts";
 import { NativeOverview } from "./native";
@@ -25,11 +26,16 @@ function sameAppearance(left: OverviewAppearance, right: OverviewAppearance): bo
 export interface OverviewScreenProps extends PluginScreenProps {
   /** Supplied by index.client.tsx from the public client context; absent in older fixtures. */
   openAppearanceSettings?(): void;
+  openVisibilitySettings?(): void;
 }
 
 export function OverviewScreen(props: OverviewScreenProps) {
   const hosts = useHosts();
   const appearanceSettings = useSettings(overviewAppearance);
+  const visibilitySettings = useSettings(overviewVisibility);
+  const [visibilitySettingsHost, setVisibilitySettingsHost] = useState(props.host.id);
+  const visibilityReload = useRef<string | null>(null);
+  const visibilityLastGood = useRef(new Map<string, OverviewVisibility>());
   const [retainedAppearance, setRetainedAppearance] = useState(() => ({ hostId: props.host.id, value: DEFAULT_APPEARANCE }));
   const [appearanceSettingsHost, setAppearanceSettingsHost] = useState(props.host.id);
   const appearanceHost = useRef(props.host.id);
@@ -88,6 +94,32 @@ export function OverviewScreen(props: OverviewScreenProps) {
   const [owned, setOwned] = useState(() => ({ hostId: props.host.id, value: recallPresentation(props.host.id) }));
   const presentation: OverviewPresentation = owned.hostId === props.host.id ? owned.value : recallPresentation(props.host.id);
   if (owned.hostId !== props.host.id) setOwned({ hostId: props.host.id, value: presentation });
+  useEffect(() => {
+    const host = props.host.id;
+    if (visibilitySettings.status !== "ready" || visibilitySettingsHost === host) return;
+    if (visibilityReload.current === host) return;
+    visibilityReload.current = host;
+    void visibilitySettings.reload().then(() => {
+      if (currentHost.current === host) setVisibilitySettingsHost(host);
+    }).catch(() => undefined).finally(() => { if (visibilityReload.current === host) visibilityReload.current = null; });
+  }, [visibilitySettings.status, visibilitySettingsHost, props.host.id]);
+  const liveVisibility = visibilitySettings.status === "ready" && visibilitySettingsHost === props.host.id
+    ? visibilitySettings.values : undefined;
+  if (liveVisibility) {
+    visibilityLastGood.current.delete(props.host.id);
+    visibilityLastGood.current.set(props.host.id, { ...liveVisibility });
+    while (visibilityLastGood.current.size > 8) visibilityLastGood.current.delete(visibilityLastGood.current.keys().next().value!);
+  }
+  const savedVisibility = liveVisibility ?? visibilityLastGood.current.get(props.host.id) ?? DEFAULT_VISIBILITY;
+  const visibilityReady = !!liveVisibility || visibilityLastGood.current.has(props.host.id)
+    || visibilitySettings.status === "invalid" || visibilitySettings.status === "error";
+  // safeParse returns a fresh values object on every SDK render. Memoize on the
+  // scalar policy fields so NativeOverview/layout identity stays stable.
+  const visibility = useMemo<OverviewVisibility>(() => ({
+    ...savedVisibility,
+    mode: presentation.visibilityMode ?? savedVisibility.mode,
+  }), [savedVisibility.mode, savedVisibility.groupWorkspaceAgents, savedVisibility.subagentUnread,
+    savedVisibility.mainAgentUnread, savedVisibility.routineActivity, presentation.visibilityMode]);
   // The catalogue is usable only when it was composed by the requested host
   // filter. This stamp, not a host count, makes filter/refit delivery atomic.
   const [observed, setObserved] = useState(() => ({
@@ -109,7 +141,7 @@ export function OverviewScreen(props: OverviewScreenProps) {
   // Pending refit survives until a catalogue carrying the requested filter is
   // actually delivered to the renderer.
   const refit = observationReady && lastRefitKey.current !== refitKey;
-  const renderInput = useMemo<OverviewRenderInput>(() => ({ catalog: model, view, refit }), [model, view, refit]);
+  const renderInput = useMemo<OverviewRenderInput>(() => ({ catalog: model, view, visibility, refit }), [model, view, visibility, refit]);
   const appliedInput = useRef<OverviewRenderInput | null>(null);
   const dispatch = useCallback((action: PresentationAction) => {
     setOwned(previous => {
@@ -118,6 +150,23 @@ export function OverviewScreen(props: OverviewScreenProps) {
       return previous.hostId === props.host.id && previous.value === value ? previous : { hostId: props.host.id, value };
     });
   }, [props.host.id]);
+  const [inspectGroup, setInspectGroup] = useState<{ id: string; memberIds: readonly string[] } | null>(null);
+  const closeInspectGroup = useCallback(() => setInspectGroup(null), []);
+  const openInspectGroup = useCallback((id: string, memberIds: readonly string[]) => setInspectGroup({ id, memberIds }), []);
+  useEffect(() => {
+    if (!inspectGroup) return;
+    const present = new Set(model.nodes.map(node => node.id));
+    if (inspectGroup.memberIds.some(id => !present.has(id))) setInspectGroup(null);
+  }, [inspectGroup, model.nodes]);
+  useEffect(() => { if (inspectGroup) setInspectGroup(null); }, [view.model.nodes, view.model.edges]);
+  useEffect(() => {
+    if (!inspectGroup) return;
+    const urgent = view.model.events.some(event => (event.kind === "error" || event.kind === "attention") &&
+      inspectGroup.memberIds.includes(event.nodeId));
+    if (urgent) setInspectGroup(null);
+  }, [inspectGroup, view.model.events]);
+  useEffect(() => { setInspectGroup(null); }, [props.host.id, presentation.hostFilter, presentation.projectFilter,
+    presentation.scope, presentation.selectedId, presentation.visibilityMode, presentation.groups]);
   const hostFilterRef = useRef(presentation.hostFilter);
   hostFilterRef.current = presentation.hostFilter;
 
@@ -170,8 +219,8 @@ export function OverviewScreen(props: OverviewScreenProps) {
     void fullscreen.current?.exit().catch(() => {});
     navigation?.openAgent({ agentId: target.agentId, serverId: target.hostId });
   }, [navigation]);
-  const current = useRef({ model, view, input: renderInput, refitKey, observationReady, theme, appearance, presentation, openAgent, dispatch });
-  current.current = { model, view, input: renderInput, refitKey, observationReady, theme, appearance, presentation, openAgent, dispatch };
+  const current = useRef({ model, view, input: renderInput, refitKey, observationReady, theme, appearance, presentation, visibility, openAgent, dispatch, openInspectGroup });
+  current.current = { model, view, input: renderInput, refitKey, observationReady, theme, appearance, presentation, visibility, openAgent, dispatch, openInspectGroup };
   const browser = Platform.OS === "web" && !renderError;
   const selected = view.model.nodes.find(node => node.id === presentation.selectedId);
   const closeDetails = useCallback(() => {
@@ -239,7 +288,7 @@ export function OverviewScreen(props: OverviewScreenProps) {
   };
 
   useEffect(() => {
-    if (!browser) return;
+    if (!browser || !visibilityReady) return;
     try {
       const initial = current.current;
       const options: OverviewMountOptions = {
@@ -248,6 +297,7 @@ export function OverviewScreen(props: OverviewScreenProps) {
         onSelect: id => current.current.dispatch({ type: "select", id }),
         onFocus: scope => current.current.dispatch({ type: "focus", scope }),
         onGroupChange: (id, expanded) => current.current.dispatch({ type: expanded ? "expand-group" : "collapse-group", id }),
+        onInspectGroup: (id, memberIds) => current.current.openInspectGroup(id, memberIds),
         onSelectionAnchor: value => { anchor.current = value; floating.current?.update(value); },
         onOpenAgent: target => current.current.openAgent(target), onError: setRenderError,
       };
@@ -264,7 +314,7 @@ export function OverviewScreen(props: OverviewScreenProps) {
         if (renderer.current === mounted) renderer.current = null;
       };
     } catch (cause) { setRenderError(cause instanceof Error ? cause.message : "Graph rendering is unavailable."); }
-  }, [browser, props.host.id]);
+  }, [browser, props.host.id, visibilityReady]);
 
   useEffect(() => {
     const mounted = renderer.current;
@@ -316,6 +366,10 @@ export function OverviewScreen(props: OverviewScreenProps) {
   const detailsFor = (detailsTheme: OverviewTheme) => selected ? <AgentDetails model={view.model} node={selected} theme={detailsTheme} onClose={closeDetails} onOpenAgent={navigation ? openAgent : undefined} /> : null;
   return <View ref={screen} testID="overview-screen" style={[styles.screen, { backgroundColor: theme.background }]}>
     <OverviewHeader model={model} view={view} presentation={presentation} hostChoices={hostChoices} theme={theme} compact={props.layout.compact}
+      visibility={{ override: presentation.visibilityMode, effective: visibility.mode, policy: visibility,
+        onMode: mode => dispatch({ type: "set-visibility-mode", mode }),
+        onResetExpansions: () => dispatch({ type: "reset-expansions" }),
+        onOpenSettings: props.openVisibilitySettings }}
       onHostFilter={hostId => dispatch({ type: "set-host-filter", hostId })}
       onProjectFilter={projectIds => dispatch({ type: "set-project-filter", projectIds })}
       onProject={scope => dispatch({ type: "focus", scope })}
@@ -352,10 +406,17 @@ export function OverviewScreen(props: OverviewScreenProps) {
         {loading ? <View pointerEvents="none" style={styles.loading}><Text accessibilityLiveRegion="polite" style={{ color: theme.muted, fontSize: 12 }}>Loading host activity…</Text></View> : null}
         {empty ? <View pointerEvents="none" style={styles.empty}><Text style={{ color: theme.foreground, fontSize: 17 }}>{allOffline ? "No connected hosts" : "Your projects will appear here"}</Text></View> : null}
         {selected ? <View ref={card} testID="overview-details-popover" style={[styles.card, { backgroundColor: theme.surface, borderColor: theme.border }]}>{detailsFor(theme)}</View> : null}
-      </> : <NativeOverview model={view.model} theme={theme} presentation={presentation} onAction={dispatch}
+      </> : visibilityReady ? <NativeOverview model={view.model} theme={theme} presentation={presentation} visibility={visibility}
+        onAction={dispatch} onInspectGroup={openInspectGroup}
         emptyMessage={noProjectsSelected ? "No projects selected" : undefined}
-        onShowAll={noProjectsSelected ? showAllProjects : undefined} />}
+        onShowAll={noProjectsSelected ? showAllProjects : undefined} /> :
+        <View style={styles.loading}><Text accessibilityLiveRegion="polite" style={{ color: theme.muted, fontSize: 12 }}>Loading visibility…</Text></View>}
     </View>
+    {inspectGroup ? <GroupMembers model={view.model} theme={theme} group={inspectGroup}
+      onClose={closeInspectGroup}
+      onShowNode={id => { dispatch({ type: "select", id }); closeInspectGroup(); }}
+      onExpand={() => { dispatch({ type: "expand-group", id: inspectGroup.id }); closeInspectGroup(); }}
+      onOpenAgent={target => { closeInspectGroup(); openAgent(target); }} /> : null}
     {!browser ? <Modal title="Agent details" open={!!selected} onOpenChange={open => { if (!open) closeDetails(); }}>
       <Modal.Content scrollable={false} contentContainerStyle={{ padding: 0, gap: 0 }}>{detailsFor(hostTheme)}</Modal.Content>
     </Modal> : null}

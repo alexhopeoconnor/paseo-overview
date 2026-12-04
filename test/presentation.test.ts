@@ -54,8 +54,19 @@ describe("shared Overview presentation", () => {
     const restored = recallPresentation("session-test");
     expect(restored).toEqual(state);
     expect(restored.groups).not.toBe(state.groups);
-    expect(Object.keys(restored).sort()).toEqual(["groups", "hostFilter", "motion", "projectFilter", "scope", "selectedId"]);
+    expect(Object.keys(restored).sort()).toEqual(["groups", "hostFilter", "motion", "projectFilter", "scope", "selectedId", "visibilityMode"]);
     expect(recallPresentation("unrelated-test").groups.size).toBe(0);
+  });
+
+  it("keeps visibility mode and reset expansions separate from saved defaults", () => {
+    let state = reducePresentation(initialPresentation(), { type: "expand-group", id: "group" });
+    state = reducePresentation(state, { type: "set-visibility-mode", mode: "all" });
+    expect(state.visibilityMode).toBe("all");
+    expect(state.groups.get("group")).toBe("expanded");
+    const reset = reducePresentation(state, { type: "reset-expansions" });
+    expect(reset.visibilityMode).toBe("all");
+    expect(reset.groups.size).toBe(0);
+    expect(reducePresentation(reset, { type: "set-visibility-mode", mode: null }).visibilityMode).toBeNull();
   });
 
   it("waits for an initial native roster before clearing a restored child selection", () => {

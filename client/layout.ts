@@ -2,8 +2,9 @@ import { hierarchy } from "d3-hierarchy";
 import type { OverviewModel, OverviewNode } from "../shared/model";
 import type { OverviewFocus } from "../shared/renderer";
 import { unassignedScopeId } from "../shared/presentation";
-import { inactiveGroups, type CollapseOptions, type InactiveGroup } from "./collapse";
+import { inactiveGroupLabel, inactiveGroups, type CollapseOptions, type InactiveGroup } from "./collapse";
 import { agentRole, type AgentRole } from "./identity";
+import { unassignedProjectHost } from "./project-filter";
 import { boundaryPoint, distance, inflateRect, rectsOverlap, segmentIntersectsRect, translateRect, unionRects, type Point, type Rect } from "./geometry";
 import { findOwnershipCrossings, findUnrelatedNodeIntersections, routeDelegation, routeOwnership, type RoutedEdge } from "./routing";
 import { collapseControlMetrics, graphMetrics, nodeFootprint, type LayoutNodeKind } from "./scene/metrics";
@@ -76,12 +77,19 @@ interface ProjectDefinition {
 }
 /** A project's label sits below its icon; the empty corners are usable routing/layout space. */
 export function nodeCollisionBounds(node: PositionedNode): readonly Rect[] {
-  return node.kind === "project" ? [inflateRect(node.body, 4), ...(node.labelBounds ? [inflateRect(node.labelBounds, 2)] : [])] : [node.bounds];
+  if (node.kind === "project") {
+    const bounds = [inflateRect(node.body, 4), ...(node.labelBounds ? [inflateRect(node.labelBounds, 2)] : [])];
+    // The browser Unassigned root is represented as a project but may own a
+    // Compact expanded group control. Reserve it without changing normal projects.
+    if (unassignedProjectHost(node.projectId) !== undefined && node.controlBounds) bounds.push(inflateRect(node.controlBounds, 2));
+    return bounds;
+  }
+  return [node.bounds];
 }
-function positioned(definition: Definition, position: Point, reservedControl?: Rect, measureCollapseText?: (text: string) => number): PositionedNode {
+function positioned(definition: Definition, position: Point, reservedControl?: Rect, measureCollapseText?: (text: string) => number, touch = false): PositionedNode {
   const metric = nodeFootprint(definition.kind, definition.role);
   const control = definition.inactiveGroup?.expanded ? { x: metric.body.x + metric.body.width - 2,
-    y: metric.body.y + metric.body.height - 2, ...collapseControlMetrics(definition.inactiveGroup.memberIds.length, measureCollapseText) } : undefined;
+    y: metric.body.y + metric.body.height - 2, ...collapseControlMetrics(definition.inactiveGroup.memberIds.length, measureCollapseText, touch) } : undefined;
   const controlBounds = reservedControl ?? (control ? translateRect(control, position) : undefined);
   return { ...definition, position, body: translateRect(metric.body, position),
     bounds: controlBounds ? unionRects([translateRect(metric.bounds, position), controlBounds]) : translateRect(metric.bounds, position),
@@ -175,9 +183,9 @@ function projectDefinitions(model: OverviewModel): ProjectDefinition[] {
   }
   return projects.sort((a, b) => a.id.localeCompare(b.id));
 }
-function topologySignature(project: ProjectDefinition, measureCollapseText?: (text: string) => number): string {
+function topologySignature(project: ProjectDefinition, measureCollapseText?: (text: string) => number, touch = false): string {
   return project.definitions.map(node => {
-    const control = node.inactiveGroup?.expanded ? collapseControlMetrics(node.inactiveGroup.memberIds.length, measureCollapseText) : undefined;
+    const control = node.inactiveGroup?.expanded ? collapseControlMetrics(node.inactiveGroup.memberIds.length, measureCollapseText, touch) : undefined;
     return `${node.kind}:${node.role ?? ""}:${node.id}:${project.parents.get(node.id) ?? ""}:${control ? `${control.width}x${control.height}` : ""}`;
   }).join("\n");
 }
@@ -194,7 +202,7 @@ function collapseProject(project: ProjectDefinition, model: OverviewModel, optio
     const parent = project.definitions.find(node => node.id === group.parentId)!;
     definitions.push({ id: group.id, kind: "completed-group", projectId: project.id,
       workspaceId: parent.workspaceId, parentId: parent.id, memberIds: group.memberIds,
-      label: `${group.memberIds.length} inactive` });
+      label: inactiveGroupLabel(group) });
     parents.set(group.id, group.parentId);
   }
   definitions.sort((a, b) => a.id.localeCompare(b.id));
@@ -202,7 +210,7 @@ function collapseProject(project: ProjectDefinition, model: OverviewModel, optio
 }
 
 /** Reserve nested angular sectors; the root leaves a clear corridor for its name. */
-function localGeometry(project: ProjectDefinition, measureCollapseText?: (text: string) => number): LocalGeometry {
+function localGeometry(project: ProjectDefinition, measureCollapseText?: (text: string) => number, touch = false): LocalGeometry {
   const entries = new Map(project.definitions.map(node => [node.id, { id: node.id, children: [] } as TreeEntry]));
   const root = entries.get(project.id)!;
   for (const [child, parent] of project.parents) (entries.get(parent) ?? root).children.push(entries.get(child)!);
@@ -236,7 +244,7 @@ function localGeometry(project: ProjectDefinition, measureCollapseText?: (text: 
   for (let iteration = 0; iteration < 40; iteration++) {
     nodes = project.definitions.map(definition => {
       const depth = depths.get(definition.id) ?? 0, radius = radii[depth] ?? 0, angle = angles.get(definition.id) ?? 0;
-      return positioned(definition, { x: Math.cos(angle) * radius, y: Math.sin(angle) * radius }, undefined, measureCollapseText);
+      return positioned(definition, { x: Math.cos(angle) * radius, y: Math.sin(angle) * radius }, undefined, measureCollapseText, touch);
     });
     nodes = positionControls(nodes, project.parents);
     const byId = new Map(nodes.map(node => [node.id, node]));
@@ -364,14 +372,14 @@ export class StableLayout {
     return JSON.stringify([viewport, this.reservation, projects.map(project => [project.id, project.bounds])]);
   }
 
-  private projectLayouts(definitions: readonly ProjectDefinition[], geometry: Map<string, { signature: string; value: LocalGeometry }>): ProjectLayout[] {
+  private projectLayouts(definitions: readonly ProjectDefinition[], geometry: Map<string, { signature: string; value: LocalGeometry }>, touch = false): ProjectLayout[] {
     const ids = new Set(definitions.map(project => project.id));
     for (const id of geometry.keys()) if (!ids.has(id)) geometry.delete(id);
     return definitions.map(project => {
-      const signature = topologySignature(project, this.measureCollapseText);
+      const signature = topologySignature(project, this.measureCollapseText, touch);
       let cached = geometry.get(project.id);
       if (!cached || cached.signature !== signature) {
-        cached = { signature, value: localGeometry(project, this.measureCollapseText) };
+        cached = { signature, value: localGeometry(project, this.measureCollapseText, touch) };
         geometry.set(project.id, cached);
         // A remeasured control can grow at a fixed node position, so retain no
         // static delegation geometry across any local footprint replacement.
@@ -411,7 +419,7 @@ export class StableLayout {
     const padding = Math.min(graphMetrics.viewportPadding, width / 12, height / 12);
     const viewport = { x: padding, y: padding, width: width - padding * 2, height: height - padding * 2 };
     const collapsed = definitions.map(project => collapseProject(project, model, options));
-    const baseProjects = this.projectLayouts(collapsed.map(value => value.definition), this.geometry);
+    const baseProjects = this.projectLayouts(collapsed.map(value => value.definition), this.geometry, options.visibility?.mode === "compact");
     const groups = collapsed.flatMap(value => value.groups);
     let scale = 1, positions: Map<string, Point> | null = null;
     // Returning to a previously rendered topology restores its framing. A

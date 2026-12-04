@@ -79,15 +79,36 @@ The existing graph stays mounted. **Exit fullscreen** or Escape restores the
 normal view with selection, focus and expansion intact. While fullscreen is
 active, Escape exits it first. The control is shown only on supported browsers.
 
-Quiet subordinate branches appear as **N inactive**. Click the count to expand;
-use **Collapse N** on the owner to fold them again. Preferences survive focus,
-tab suspension and reopening Overview during the same plugin session. Working,
-waiting, failed, unknown and attention-bearing agents remain visible, as do
-selected nodes, delegation endpoints, agents with positive reported background
-work and agents with archive recovery progress. An absent background-work count is
-unknown and does not block grouping; an explicit null archive state does not either.
-Groups explain their finished, idle, closed and canceled composition and preserve
-original membership and activity totals.
+### Visibility
+
+| Mode | Which agents share a graph item |
+| --- | --- |
+| **Compact** (default) | Settled agents in the same ownership branch, workspace or host's Unassigned area. Routine unread completions from subordinate agents qualify by default. Main-agent unread completions stay visible. |
+| **Classic** | Quiet branches of at least two subordinate agents below an agent. Attention-bearing agents and direct workspace agents remain individual. Selecting a group expands it. |
+| **All agents** | Every agent included by the current filters has its own graph item. |
+
+Compact preserves finished, idle, closed and canceled membership counts.
+Routine unread sub-agent completions retain their unread state in details
+without raising an attention indicator on the group, project or header. Working,
+input-blocked, errored, permission-requesting, selected and unavailable agents
+remain individually discoverable. So do delegation endpoints and agents with
+reported background work or archive recovery. There is no elapsed-time threshold.
+
+In Compact, select a group to search its members. **Show on graph** reveals a
+member individually. **Open chat** opens a managed agent's conversation on its
+owning host. Provider-native sub-agents offer **Parent chat**. **Expand branch**
+shows the branch together. An ordinary event from a folded
+member can be shown on the group without changing the graph layout. Its
+source identity and the endpoints of a communication stay with the real agents.
+Project filters still suppress activity from excluded projects.
+
+The mode selector overrides the serving host's default for this session.
+**Use saved default** removes the override. **Reset expanded groups** clears
+manual branch choices. The separate **Visibility** settings document stores
+the host default and the Compact rules for workspace agents, unread results
+and routine activity. Appearance continues to use its existing document.
+Opening a large catalogue, explicitly expanding a branch or changing the set
+of protected agents can still run synchronous routing on the browser thread.
 
 Fresh observed events produce bounded light trails along ownership connections.
 Their arrival highlights each ancestor once. A quiet heartbeat also indicates
@@ -323,7 +344,9 @@ is found; browser-only rendering changes do not add an unrelated device gate.
 - `index.client.tsx`, `client/screen.tsx`, `client/native.tsx`: contributed UI.
 - `client/header.tsx`, `agent-details.tsx`, `presentation.ts`: toolbar and shared interaction state.
 - `client/native-layout.ts`, `native-node.tsx`, `native-motion.ts`: touch graph.
-- `client/identity.ts`, `appearance.ts`, `collapse.ts`: shared visual policies.
+- `client/identity.ts` and `client/appearance.ts` define visual identity and styling.
+- `client/visibility.ts` and `client/collapse.ts` classify ownership and group settled branches. `client/group-members.tsx` handles inspection and real-agent navigation.
+- `shared/settings.ts` defines the host's Visibility and Appearance documents. `client/settings.tsx` reads and edits them.
 - `client/hosts.ts`, `host-api.ts`, `transport.ts`, `store.ts`, `rosters.ts`, `icons.ts`: independent passive host observation.
 - `client/communications.ts`, `activity.ts`, `assistant-preview.ts`, `event-preview.ts`, `bubbles.ts`, `status.ts`: bounded provenance, activity and previews.
 - `shared/hosts.ts`, `shared/model.ts`: host-qualified composition and freshness contracts.

@@ -22,8 +22,9 @@ import { advanceElevation, elevationTarget, scaleForElevation, type ElevationInp
 import { planDepthDelegations, updateMovingDelegation, type CachedDelegation } from "./delegation";
 import { ProceduralAmbientGrid } from "./ambient";
 import { viewDepthForScale, type ProjectSpatialPresentation } from "./spatial";
-import { DEFAULT_APPEARANCE } from "../../shared/settings";
+import { DEFAULT_APPEARANCE, type OverviewVisibility } from "../../shared/settings";
 import { appearancePolicy } from "../appearance-policy";
+import { eventRevealsGroup } from "../visibility";
 import { commitProjectTransform, type ProjectTransform } from "./presentation-transform";
 
 interface VisualNode { halo: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>; phase: number; colour?: string }
@@ -63,6 +64,12 @@ function sameRecords(left: readonly object[], right: readonly object[]): boolean
 function sameGraph(left: OverviewModel, right: OverviewModel): boolean {
   return sameRecords(left.projects, right.projects) && sameRecords(left.workspaces, right.workspaces)
     && sameRecords(left.nodes, right.nodes) && sameRecords(left.edges, right.edges);
+}
+
+function sameVisibility(left: OverviewVisibility, right: OverviewVisibility): boolean {
+  return left.mode === right.mode && left.groupWorkspaceAgents === right.groupWorkspaceAgents &&
+    left.subagentUnread === right.subagentUnread && left.mainAgentUnread === right.mainAgentUnread &&
+    left.routineActivity === right.routineActivity;
 }
 
 function sameRect(left: Rect | undefined, right: Rect | undefined): boolean {
@@ -117,6 +124,7 @@ export function createOverviewRenderer(parentValue: unknown, options: OverviewMo
   let catalog = options.input.catalog, view = options.input.view;
   let model = view.model, theme = options.theme;
   let fitRequested = options.input.refit;
+  let visibility = options.input.visibility;
   let appearance = options.appearance ?? DEFAULT_APPEARANCE;
   let policy = appearancePolicy(appearance);
   let ownership = buildOwnershipIndex(model);
@@ -355,11 +363,18 @@ export function createOverviewRenderer(parentValue: unknown, options: OverviewMo
   }
   function setSelection(id: string | null): void {
     const next = id && selectionAllowed(id) ? id : null;
-    if (next === selected) return;
+    const reveal = !!next && (layout.memberToDisplay.get(next) ?? next) !== next;
+    if (next === selected && !reveal) return;
     if (selected && !held.has(selected)) bubbles.hold(selected, false);
     selected = next;
     if (selected) bubbles.hold(selected, true);
     if (!selected) reportAnchor(null);
+    if (reveal) {
+      // Selecting a real member hidden inside a group protects exactly that node
+      // and its visible ancestors; it does not expand the whole branch.
+      try { rebuildLayout(); }
+      catch (error) { failed = true; options.onError?.(error instanceof Error ? error.message : "The graph layout is unavailable."); }
+    }
     options.onSelect(selected); requestFrame();
   }
   function applyFocus(target: OverviewFocus, preserveSelection = false, notify = true): void {
@@ -389,7 +404,14 @@ export function createOverviewRenderer(parentValue: unknown, options: OverviewMo
   function activate(id: string): void {
     const node = layout.nodes.get(id);
     if (!node) return;
-    if (node.kind === "completed-group") { changeGroup(id, true); return; }
+    if (node.kind === "completed-group") {
+      if (visibility.mode === "compact" && options.onInspectGroup) {
+        options.onInspectGroup(node.id, node.memberIds ?? []);
+      } else {
+        changeGroup(id, true);
+      }
+      return;
+    }
     if (node.kind === "project" || node.kind === "workspace") {
       setSelection(null);
       setFocus({ kind: node.kind === "project" && clusters.get(node.id)?.layout.background ? "unassigned" : node.kind, id });
@@ -423,10 +445,10 @@ export function createOverviewRenderer(parentValue: unknown, options: OverviewMo
   function rebuildLayout(): void {
     const protectedIds = new Set<string>([...held.keys(), ...[selected, hovered].filter((id): id is string => !!id)]);
     const now = Date.now();
-    for (const event of model.events) if (event.timestamp >= now - 6500) protectedIds.add(event.nodeId);
+    for (const event of model.events) if (event.timestamp >= now - 6500 && eventRevealsGroup(event, visibility)) protectedIds.add(event.nodeId);
     const requestedFit = fitRequested;
     const next = layoutEngine.update(model, width, height, focused,
-      { groups: groupPreferences, protectedIds, framing: requestedFit ? "fit" : "preserve" });
+      { groups: groupPreferences, protectedIds, visibility, framing: requestedFit ? "fit" : "preserve" });
     fitRequested = false;
     const removal = pendingRemoval;
     pendingRemoval = null;
@@ -442,7 +464,7 @@ export function createOverviewRenderer(parentValue: unknown, options: OverviewMo
         });
       if (packingChanged) {
         const fitted = layoutEngine.update(model, width, height, focused,
-          { groups: groupPreferences, protectedIds, framing: "fit" });
+          { groups: groupPreferences, protectedIds, visibility, framing: "fit" });
         return applyLayout(fitted);
       }
     }
@@ -510,7 +532,7 @@ export function createOverviewRenderer(parentValue: unknown, options: OverviewMo
       delegationPlanDirty = false;
     }
     for (const id of bubbleNodes) if (!layout.nodes.has(id)) bubbleNodes.delete(id);
-    overlay.sync(layout, model);
+    overlay.sync(layout, model, visibility);
     for (const [id, members] of held) if (!layout.nodes.has(id)) {
       for (const member of members) bubbles.hold(member, member === selected);
       held.delete(id);
@@ -1010,6 +1032,8 @@ export function createOverviewRenderer(parentValue: unknown, options: OverviewMo
       if (disposed || failed) return;
       const next = input.view.model;
       const graphChanged = !sameGraph(model, next);
+      const visibilityChanged = !sameVisibility(visibility, input.visibility);
+      visibility = input.visibility;
       const removal = compareAuthoritativeMembership(input.catalog);
       if (graphChanged) {
         const previous = new Map([...model.projects, ...model.workspaces, ...model.nodes].map(node => [node.id, node]));
@@ -1027,6 +1051,7 @@ export function createOverviewRenderer(parentValue: unknown, options: OverviewMo
       const catalogChanged = catalog.nodes !== input.catalog.nodes || catalog.projects !== input.catalog.projects ||
         catalog.workspaces !== input.catalog.workspaces;
       const protectedGroupChanged = next.events.some(event => event.timestamp >= Date.now() - 6500 &&
+        eventRevealsGroup(event, visibility) &&
         layout.memberToDisplay.has(event.nodeId) && layout.memberToDisplay.get(event.nodeId) !== event.nodeId);
       const changedHosts = new Set(catalog.hosts.filter(host => input.catalog.hosts.find(candidate => candidate.id === host.id)?.connection !== host.connection).map(host => host.id));
       if (changedHosts.size) {
@@ -1085,7 +1110,7 @@ export function createOverviewRenderer(parentValue: unknown, options: OverviewMo
       }
       try {
         if (selected && !selectionAllowed(selected)) setSelection(null);
-        if (graphChanged || protectedGroupChanged || input.refit) rebuildLayout();
+        if (graphChanged || protectedGroupChanged || input.refit || visibilityChanged) rebuildLayout();
         else if (focused && authoritative(focused.id) && !layout.nodes.has(focused.id)) applyFocus(null, true, false);
         acceptEvents(); eventsDirty = true;
         if (graphChanged) discardUnavailableCommunications(Date.now());

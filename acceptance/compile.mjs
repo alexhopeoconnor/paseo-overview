@@ -33,11 +33,16 @@ const native = vm.runInContext(bundles.clientBundle, context)(name => {
   return fake[name];
 });
 const cleanup = native.default({
-  addScreen(value) { registered.push(value); return () => {}; },
-  addSidebarHeaderItem(value) { registered.push(value); return () => {}; },
-  addSettingsScreen(value) { registered.push(value); return () => {}; },
+  addScreen(value) { registered.push({ kind: "screen", ...value }); return () => {}; },
+  addSidebarHeaderItem(value) { registered.push({ kind: "sidebar", ...value }); return () => {}; },
+  addSettingsScreen(value) { registered.push({ kind: "settings", ...value }); return () => {}; },
   openSettings() {},
 });
-if (registered.length !== 3 || registered[0].title !== "Overview") throw new Error("Unexpected client contributions");
+const contributions = registered.map(({ kind, id }) => `${kind}:${id}`).sort();
+const expected = ["screen:overview", "settings:appearance", "settings:visibility", "sidebar:overview"].sort();
+if (JSON.stringify(contributions) !== JSON.stringify(expected) ||
+    registered.find(item => item.kind === "screen")?.title !== "Overview") {
+  throw new Error(`Unexpected client contributions: ${JSON.stringify(contributions)}`);
+}
 cleanup();
-console.log(JSON.stringify({ clientBytes: Buffer.byteLength(bundles.clientBundle), serverBytes: Buffer.byteLength(bundles.serverBundle), hermesParse: true, nativeRegistrationWithoutDOM: true, contributions: registered.map(item => item.id) }));
+console.log(JSON.stringify({ clientBytes: Buffer.byteLength(bundles.clientBundle), serverBytes: Buffer.byteLength(bundles.serverBundle), hermesParse: true, nativeRegistrationWithoutDOM: true, contributions }));

@@ -17,6 +17,7 @@ const output = process.env.OVERVIEW_ACCEPTANCE_OUTPUT || '/out';
     'export function SettingsCard({ testID, children }) { return h(View, { testID }, children); }',
     'export function SettingsRow({ testID, label, hint, error, children }) { return h(View, { testID, accessibilityValue: hint ? { text: hint } : undefined }, h(Text, null, label), children, hint ? h(Text, null, hint) : null, error ? h(Text, null, error) : null); }',
     'export function SettingsSelect({ testID, label, value, options, onValueChange, disabled, hint, error }) { return h(View, { testID, accessibilityValue: { text: value } }, h(Text, null, label), ...options.map(option => h(Pressable, { key: option.value, testID: [testID, option.value].join(":"), accessibilityRole: "radio", accessibilityLabel: option.label, accessibilityState: { checked: value === option.value, disabled }, disabled, onPress: () => { if (!disabled) onValueChange(option.value); } }, h(Text, null, option.label))), hint ? h(Text, null, hint) : null, error ? h(Text, null, error) : null); }',
+    'export function SettingsSwitch({ testID, label, value, onValueChange, disabled }) { return h(Pressable, { testID, accessibilityRole: "switch", accessibilityLabel: label, accessibilityState: { checked: value, disabled }, disabled, onPress: () => { if (!disabled) onValueChange(!value); } }, h(Text, null, label)); }',
     'export function SettingsAction({ testID, label, actionLabel, onPress, disabled, hint, error }) { return h(View, { testID }, h(Text, null, label), h(Pressable, { testID: [testID, "action"].join(":"), accessibilityRole: "button", accessibilityLabel: actionLabel, disabled, onPress: () => { if (!disabled) onPress(); } }, h(Text, null, actionLabel)), hint ? h(Text, null, hint) : null, error ? h(Text, null, error) : null); }',
     'export function Icon({ name }) { return h(View, { accessibilityLabel: `Icon ${name}` }); }',
     'export function ScrollView(props) { return h(NativeScrollView, props); }',
@@ -31,7 +32,7 @@ const output = process.env.OVERVIEW_ACCEPTANCE_OUTPUT || '/out';
     build.onLoad({ filter: /^client$/, namespace: 'stub' }, () => ({ contents: 'import { useSyncExternalStore } from "react";\nexport function useSettings() { const state = useSyncExternalStore(globalThis.__overviewSettingsSubscribe, globalThis.__overviewSettingsSnapshot); return { ...state, save: globalThis.__overviewSettingsSave, reset: globalThis.__overviewSettingsReset, reload: globalThis.__overviewSettingsReload }; }', loader: 'js' }));
     build.onLoad({ filter: /^sdk$/, namespace: 'stub' }, () => ({ contents: 'export function defineSettings(definition) { return definition; }', loader: 'js' }));
   } };
-  const built = await build({ stdin: { contents: 'export { NativeHarness } from "/plugin/acceptance/native-harness"; export { AppearanceSettings } from "/plugin/client/settings"; export { AgentDetails } from "/plugin/client/agent-details"; export { appearancePalettes } from "/plugin/client/appearance-policy"; export { DEFAULT_APPEARANCE } from "/plugin/shared/settings"; export { nativeFixture } from "/plugin/acceptance/native-fixture"; export { multiHostFixture } from "/plugin/acceptance/fixture"; export { lightTheme } from "/plugin/acceptance/fixture"; export { mountGraphFullscreen, mountOverview, mountFloatingCard } from "/plugin/client/web";', resolveDir: '/plugin' }, plugins: [stubPlugin], bundle: true, format: 'cjs', platform: 'node', target: 'node22', jsx: 'automatic', external: ['react', 'react-native'], write: false });
+  const built = await build({ stdin: { contents: 'export { NativeHarness } from "/plugin/acceptance/native-harness"; export { AppearanceSettings, VisibilitySettings } from "/plugin/client/settings"; export { AgentDetails } from "/plugin/client/agent-details"; export { appearancePalettes } from "/plugin/client/appearance-policy"; export { DEFAULT_APPEARANCE, DEFAULT_VISIBILITY } from "/plugin/shared/settings"; export { nativeFixture } from "/plugin/acceptance/native-fixture"; export { multiHostFixture } from "/plugin/acceptance/fixture"; export { lightTheme } from "/plugin/acceptance/fixture"; export { mountGraphFullscreen, mountOverview, mountFloatingCard } from "/plugin/client/web";', resolveDir: '/plugin' }, plugins: [stubPlugin], bundle: true, format: 'cjs', platform: 'node', target: 'node22', jsx: 'automatic', external: ['react', 'react-native'], write: false });
   const listeners = { app: new Set(), motion: new Set() };
   const active = new Map(), animationCalls = [];
   let animationId = 0;
@@ -72,6 +73,8 @@ const output = process.env.OVERVIEW_ACCEPTANCE_OUTPUT || '/out';
   const settingsListeners = new Set();
   const settingsSaveCalls = [];
   let settingsResetCalls = 0, settingsReloadCalls = 0, settingsSaveResult = true, settingsSavedRevision = 'rev-2';
+  let settingsConflictMessage = 'Another client changed appearance settings.';
+  let settingsResetDefaults = () => module.exports.DEFAULT_APPEARANCE;
   const setSettings = next => { settingsSnapshot = next; for (const listener of settingsListeners) listener(); };
   const context = vm.createContext({ module, exports: module.exports, console, setTimeout, clearTimeout,
     require(name) {
@@ -87,7 +90,7 @@ const output = process.env.OVERVIEW_ACCEPTANCE_OUTPUT || '/out';
     settingsSaveCalls.push({ values, revision });
     const current = settingsSnapshot;
     if (!settingsSaveResult) {
-      setSettings({ ...current, saving: false, saveError: 'Another client changed appearance settings.' });
+      setSettings({ ...current, saving: false, saveError: settingsConflictMessage });
       return false;
     }
     setSettings({ ...current, status: 'ready', values, revision: settingsSavedRevision, saving: false, saveError: null });
@@ -95,13 +98,13 @@ const output = process.env.OVERVIEW_ACCEPTANCE_OUTPUT || '/out';
   };
   context.__overviewSettingsReset = async () => {
     settingsResetCalls += 1;
-    setSettings({ status: 'ready', values: { ...module.exports.DEFAULT_APPEARANCE }, revision: 'rev-reset', saving: false, saveError: null });
+    setSettings({ status: 'ready', values: { ...settingsResetDefaults() }, revision: 'rev-reset', saving: false, saveError: null });
     return true;
   };
   context.__overviewSettingsReload = async () => {
     settingsReloadCalls += 1;
     const current = settingsSnapshot;
-    const values = current.status === 'ready' ? current.values : { ...module.exports.DEFAULT_APPEARANCE };
+    const values = current.status === 'ready' ? current.values : { ...settingsResetDefaults() };
     setSettings({ status: 'ready', values, revision: current.revision ? `${current.revision}-reloaded` : 'rev-reloaded', saving: false, saveError: null });
   };
   for (const name of ['document', 'window']) Object.defineProperty(context, name, {
@@ -512,6 +515,67 @@ const output = process.env.OVERVIEW_ACCEPTANCE_OUTPUT || '/out';
   assert.equal(chatTarget.agentId, 'same');
   await act(async () => multiTree.unmount());
 
+  // Compact inspection is a separate presentation target: opening a group or
+  // its parent chat must never select the synthetic group as an agent.
+  let compactTree, compactState, inspected, openedAgent;
+  await act(async () => {
+    compactTree = create(React.createElement(module.exports.NativeHarness, {
+      model: module.exports.nativeFixture, theme: module.exports.lightTheme, initialVisibilityMode: 'compact',
+      onState: value => { compactState = value; },
+      onInspectGroup: (id, memberIds) => { inspected = { id, memberIds: [...memberIds] }; },
+      onOpenAgent: target => { openedAgent = target; },
+    }), { createNodeMock: element => element.type === 'ScrollView' ? { scrollTo() {} } : null });
+  });
+  await act(async () => byIdIn(compactTree, 'overview-native-graph').props.onLayout({ nativeEvent: { layout: { width: 390, height: 800 } } }));
+  await pressIn(compactTree, 'overview-native-project:p0');
+  await pressIn(compactTree, 'overview-native-workspace:w0');
+  const compactGroups = hostsIn(compactTree).filter(node => String(node.props.testID || '').startsWith('overview-native-completed:'));
+  assert.ok(compactGroups.length, 'Compact exposes an inactive group');
+  let groupControl;
+  for (const candidate of compactGroups) {
+    await act(async () => candidate.props.onPress());
+    if (inspected?.memberIds.length >= 3) { groupControl = candidate.props.testID; break; }
+    if (byIdIn(compactTree, 'overview-group-close')) await pressIn(compactTree, 'overview-group-close');
+  }
+  assert.ok(groupControl && inspected.memberIds.length >= 3, 'Fixture has a group with siblings');
+  assert.ok(byIdIn(compactTree, 'overview-group-list'));
+  for (const id of ['overview-group-close', 'overview-group-expand']) {
+    assert.ok(styleValue(byIdIn(compactTree, id), 'minHeight') >= 44, `${id} is a touch-sized target`);
+  }
+  assert.equal(compactState.selectedId, null, 'Inspecting a group does not select it');
+  assert.notEqual(compactState.groups.get(inspected.id), 'expanded');
+  const search = byIdIn(compactTree, 'overview-group-search');
+  assert.equal(styleValue(search, 'minHeight'), 44);
+  await act(async () => search.props.onChangeText('no-such-agent-in-fixture'));
+  assert.ok(byIdIn(compactTree, 'overview-group-empty'));
+  await act(async () => search.props.onChangeText(''));
+  const memberId = inspected.memberIds.find(id => byIdIn(compactTree, `overview-group-chat:${id}`));
+  assert.ok(memberId, 'A real connected group member offers chat');
+  for (const id of [`overview-group-member:${memberId}`, `overview-group-show:${memberId}`, `overview-group-chat:${memberId}`]) {
+    assert.ok(styleValue(byIdIn(compactTree, id), 'minHeight') >= 44, `${id} is a touch-sized target`);
+  }
+  const member = module.exports.nativeFixture.nodes.find(node => node.id === memberId);
+  await pressIn(compactTree, `overview-group-chat:${memberId}`);
+  assert.deepEqual(JSON.parse(JSON.stringify(openedAgent)), { hostId: member.hostId, agentId: member.managedAgentId });
+  assert.equal(compactState.selectedId, null, 'Opening real chat does not select a synthetic group');
+  await pressIn(compactTree, groupControl);
+  await pressIn(compactTree, `overview-group-show:${memberId}`);
+  assert.equal(compactState.selectedId, memberId, 'Show selects the real member');
+  assert.ok(byIdIn(compactTree, `overview-native-agent:${memberId}`), 'Show reveals the chosen member');
+  assert.ok(byIdIn(compactTree, groupControl), 'Show leaves siblings represented as a group');
+  await pressIn(compactTree, groupControl);
+  await pressIn(compactTree, 'overview-group-expand');
+  assert.equal(compactState.groups.get(inspected.id), 'expanded', 'Expand branch is an explicit separate action');
+  assert.ok(inspected.memberIds.some(id => id !== memberId && byIdIn(compactTree, `overview-native-agent:${id}`)));
+  await pressIn(compactTree, 'overview-visibility');
+  await pressIn(compactTree, 'overview-visibility-all');
+  assert.equal(compactState.visibilityMode, 'all');
+  assert.equal(hostsIn(compactTree).filter(node => String(node.props.testID || '').startsWith('overview-native-completed:')).length, 0, 'All bypasses grouping');
+  await pressIn(compactTree, 'overview-visibility');
+  await pressIn(compactTree, 'overview-visibility-use-saved');
+  assert.equal(compactState.visibilityMode, null, 'Use saved default clears the session override');
+  await act(async () => compactTree.unmount());
+
   // Host settings screen states. The stub mirrors useSettings' discriminated
   // state, full-document save and revision contract without Paseo internals.
   const settingsElement = () => React.createElement(module.exports.AppearanceSettings);
@@ -577,8 +641,63 @@ const output = process.env.OVERVIEW_ACCEPTANCE_OUTPUT || '/out';
   assert.equal(settingsById('overview-appearance-background').props.accessibilityValue.text, 'animated');
   await act(async () => settingsTree.unmount());
 
+  // Exercise the real Visibility settings component with the same revisioned
+  // host boundary, including explicit recovery from an invalid document.
+  settingsResetDefaults = () => module.exports.DEFAULT_VISIBILITY;
+  settingsConflictMessage = 'Another client changed visibility settings.';
+  settingsSaveCalls.length = 0;
+  settingsResetCalls = 0;
+  settingsReloadCalls = 0;
+  settingsSaveResult = true;
+  const visibilityElement = () => React.createElement(module.exports.VisibilitySettings);
+  const applyVisibility = async next => { await act(async () => { setSettings(next); settingsTree.update(visibilityElement()); }); };
+  await act(async () => {
+    setSettings({ status: 'loading', saving: false, saveError: null });
+    settingsTree = create(visibilityElement(), { createNodeMock: () => null });
+  });
+  assert.ok(settingsById('overview-visibility-loading'));
+  assert.equal(settingsById('overview-visibility-mode'), undefined);
+  assert.equal(settingsSaveCalls.length, 0);
+  assert.equal(settingsResetCalls, 0);
+  await applyVisibility({ status: 'error', error: 'Host unavailable', saving: false, saveError: null });
+  assert.ok(settingsById('overview-visibility-error'));
+  await pressSettings('overview-visibility-retry:action');
+  assert.equal(settingsReloadCalls, 1);
+  assert.equal(settingsSaveCalls.length, 0);
+  await applyVisibility({ status: 'invalid', error: 'Invalid stored document', revision: 'visibility-bad', saving: false, saveError: null });
+  assert.ok(settingsById('overview-visibility-invalid'));
+  assert.equal(settingsSaveCalls.length, 0);
+  assert.equal(settingsResetCalls, 0, 'Invalid visibility is never reset automatically');
+  await pressSettings('overview-visibility-invalid-reset:action');
+  assert.equal(settingsResetCalls, 1, 'The explicit invalid-document reset is usable');
+  assert.equal(settingsSaveCalls.length, 0);
+  assert.equal(settingsById('overview-visibility-mode').props.accessibilityValue.text, 'compact');
+
+  await applyVisibility({ status: 'ready', values: { ...module.exports.DEFAULT_VISIBILITY }, revision: 'visibility-1', saving: false, saveError: null });
+  settingsSavedRevision = 'visibility-2';
+  await pressSettings('overview-visibility-mode:all');
+  assert.deepEqual(normalize(settingsSaveCalls[0]), normalize({ values: { ...module.exports.DEFAULT_VISIBILITY, mode: 'all' }, revision: 'visibility-1' }));
+  assert.equal(settingsById('overview-visibility-mode').props.accessibilityValue.text, 'all');
+  settingsSavedRevision = 'visibility-3';
+  await pressSettings('overview-visibility-workspace');
+  assert.deepEqual(normalize(settingsSaveCalls[1]), normalize({ values: { ...module.exports.DEFAULT_VISIBILITY, mode: 'all', groupWorkspaceAgents: false }, revision: 'visibility-2' }));
+  assert.equal(settingsById('overview-visibility-workspace').props.accessibilityState.checked, false);
+  settingsSaveResult = false;
+  await pressSettings('overview-visibility-routine:reveal');
+  assert.equal(settingsSaveCalls.length, 3);
+  assert.equal(settingsById('overview-visibility-routine').props.accessibilityValue.text, 'group', 'Conflict retains the last good value');
+  assert.match(text(settingsTree.root), /Another client changed visibility settings/);
+  const reload = hostsIn(settingsTree).find(node => node.props.accessibilityLabel === 'Reload' && typeof node.props.onPress === 'function');
+  assert.ok(reload, 'Visibility conflict exposes explicit reload');
+  await act(async () => reload.props.onPress());
+  assert.equal(settingsReloadCalls, 2);
+  assert.equal(settingsSaveCalls.length, 3, 'Reload does not save a stale draft');
+  assert.equal(settingsById('overview-visibility-mode').props.accessibilityValue.text, 'all');
+  assert.equal(settingsById('overview-visibility-routine').props.accessibilityValue.text, 'group');
+  await act(async () => settingsTree.unmount());
+
   await fs.mkdir(output, { recursive: true });
   await fs.writeFile(`${output}/native-interaction-results.json`, JSON.stringify({ ok: true, actualComponents: true, nativePrimitivesAndAnimationMocked: true, settingsHostBoundaryMocked: true, withoutDOM: true, withoutThree: true,
-    checks: ['android/iOS browser fullscreen/renderer/positioner guards', 'controlled header scope', 'quick appearance theme/background with stable scope', '44px appearance targets', 'settings loading/error/invalid never save', 'ready full-document revision save', 'conflict preserves last good values and reload recovers', 'stable role-aware emoji nodes', 'mixed inactive group outcomes', 'visible closed/canceled statuses and selection', 'group focus persistence and collapse', '44px collapse target', 'phase continuity', 'late animation callbacks', 'visibility/pause/AppState/reduced motion', 'listener cleanup'], rendered }, null, 2));
+    checks: ['android/iOS browser fullscreen/renderer/positioner guards', 'controlled header scope', 'quick appearance theme/background with stable scope', '44px appearance targets', 'settings loading/error/invalid never save', 'ready full-document revision save', 'conflict preserves last good values and reload recovers', 'visibility defaults, invalid reset, revision save and conflict recovery', 'Compact real-member inspection, search, parent chat, Show and branch expansion', 'Compact 44px group-list touch targets', 'All mode and saved-default session reset', 'stable role-aware emoji nodes', 'mixed inactive group outcomes', 'visible closed/canceled statuses and selection', 'group focus persistence and collapse', '44px collapse target', 'phase continuity', 'late animation callbacks', 'visibility/pause/AppState/reduced motion', 'listener cleanup'], rendered }, null, 2));
   console.log(JSON.stringify({ ok: true, output, animationsObserved: animationCalls.length }));
 })().catch(error => { console.error(error.stack || error); process.exitCode = 1; });

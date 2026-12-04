@@ -1,3 +1,5 @@
+import type { VisibilityMode } from "./settings";
+
 /** Presentation choices are independent of observation and provider lifecycle. */
 export function unassignedScopeId(hostId: string): string {
   return [hostId, "unassigned"].map(encodeURIComponent).join(":");
@@ -31,6 +33,8 @@ export interface OverviewPresentation {
   scope: OverviewScope;
   selectedId: string | null;
   groups: GroupPreferences;
+  /** Null follows the visibility document of the host serving Overview. */
+  visibilityMode: VisibilityMode | null;
   motion: boolean;
   /** A host's display ID, or null for every configured host. */
   hostFilter: string | null;
@@ -46,6 +50,8 @@ export type PresentationAction =
   | { type: "select"; id: string | null }
   | { type: "expand-group"; id: string }
   | { type: "collapse-group"; id: string }
+  | { type: "set-visibility-mode"; mode: VisibilityMode | null }
+  | { type: "reset-expansions" }
   | { type: "set-motion"; enabled: boolean }
   | { type: "set-host-filter"; hostId: string | null }
   | { type: "set-project-filter"; projectIds: readonly string[] | null };

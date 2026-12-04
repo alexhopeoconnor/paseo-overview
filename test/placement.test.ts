@@ -207,7 +207,7 @@ const activityBubble = (nodeId: string): ActivityBubble => ({
 });
 const inactiveGroup = (parentId: string): InactiveGroup => ({
   id: "group", parentId, memberIds: ["a", "b"], expanded: true,
-  finished: 2, idle: 0, closed: 0, canceled: 0,
+  finished: 2, idle: 0, closed: 0, canceled: 0, unreadPrimaryCount: 0, unreadSubagentCount: 0,
 });
 
 describe("incremental graph overlay", () => {

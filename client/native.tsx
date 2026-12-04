@@ -3,10 +3,12 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { OverviewModel } from "../shared/model";
 import type { OverviewPresentation, PresentationAction } from "../shared/presentation";
 import type { OverviewTheme } from "../shared/renderer";
+import type { OverviewVisibility } from "../shared/settings";
 import { buildOwnershipIndex } from "./normalize";
+import { semanticRoles } from "./visibility";
 import { hostForDisplayId, isHostAuthoritative } from "../shared/hosts";
 import { selectionColour } from "./appearance";
-import { nativeGraphLayout, nativeInitialScrollX, nativeSummary, type NativeGraphNode } from "./native-layout";
+import { nativeGraphLayout, nativeInitialScrollX, nativeLayoutInputs, nativeSummary, type NativeGraphNode } from "./native-layout";
 import { NativeNode } from "./native-node";
 
 interface NativeOverviewProps {
@@ -14,7 +16,9 @@ interface NativeOverviewProps {
   model: OverviewModel;
   theme: OverviewTheme;
   presentation: OverviewPresentation;
+  visibility: OverviewVisibility;
   onAction(action: PresentationAction): void;
+  onInspectGroup?(groupId: string, memberIds: readonly string[]): void;
   visible?: boolean;
   /** Replaces the ordinary empty text when a project selection is empty. */
   emptyMessage?: string;
@@ -22,14 +26,23 @@ interface NativeOverviewProps {
 }
 
 /** The screen owns navigation; native owns only its viewport and app visibility. */
-export function NativeOverview({ model, theme, presentation, onAction, visible = true, emptyMessage, onShowAll }: NativeOverviewProps) {
+export function NativeOverview({ model, theme, presentation, visibility, onAction, onInspectGroup, visible = true, emptyMessage, onShowAll }: NativeOverviewProps) {
   const [width, setWidth] = useState(360);
   const [active, setActive] = useState(AppState.currentState == null || AppState.currentState === "active");
   const [reduced, setReduced] = useState(true);
   const scroller = useRef<ScrollView | null>(null), horizontal = useRef<ScrollView | null>(null);
   const protectedIds = useMemo(() => new Set(presentation.selectedId ? [presentation.selectedId] : []), [presentation.selectedId]);
-  const layout = useMemo(() => nativeGraphLayout(model, presentation.scope, width, { groups: presentation.groups, protectedIds }), [model, presentation.scope, presentation.groups, protectedIds, width]);
-  const ownership = useMemo(() => buildOwnershipIndex(model), [model]);
+  const hostSignature = useMemo(() => model.hosts.map(host => `${host.id}\u0000${host.label}\u0000${host.connection}`).join("\u0001"), [model.hosts]);
+  // Event-only publications replace the composed model object and host array but
+  // keep graph arrays and host labels. Do not rebuild native geometry for them.
+  const layoutInputs = useMemo(() => nativeLayoutInputs(model, presentation.scope, width, presentation.groups, protectedIds, visibility), [
+    model.projects, model.workspaces, model.nodes, model.edges, hostSignature,
+    presentation.scope?.kind, presentation.scope?.id, presentation.groups, protectedIds, visibility, width,
+  ]);
+  const layout = useMemo(() => nativeGraphLayout(layoutInputs.model, layoutInputs.scope, layoutInputs.width,
+    { groups: layoutInputs.groups, protectedIds: layoutInputs.protectedIds, visibility: layoutInputs.visibility }), [layoutInputs]);
+  const ownership = useMemo(() => buildOwnershipIndex(model), [model.projects, model.workspaces, model.nodes, model.edges]);
+  const roles = useMemo(() => semanticRoles(model.nodes, ownership), [model.nodes, ownership]);
   const agents = useMemo(() => new Map(model.nodes.map(node => [node.id, node])), [model.nodes]);
   const delegated = useMemo(() => new Set(model.edges.filter(edge => edge.kind === "delegation").flatMap(edge => [edge.source, edge.target])), [model.edges]);
   const highlighted = useMemo(() => {
@@ -78,7 +91,10 @@ export function NativeOverview({ model, theme, presentation, onAction, visible =
     if (node.kind === "project") onAction({ type: "focus", scope: { kind: "project", id: node.id } });
     else if (node.kind === "unassigned") onAction({ type: "focus", scope: { kind: "unassigned", id: node.id } });
     else if (node.kind === "workspace") onAction({ type: "focus", scope: { kind: "workspace", id: node.id } });
-    else if (node.kind === "completed-group") onAction({ type: "expand-group", id: node.id });
+    else if (node.kind === "completed-group") {
+      if (visibility.mode === "compact" && onInspectGroup) onInspectGroup(node.id, node.memberIds ?? []);
+      else onAction({ type: "expand-group", id: node.id });
+    }
     else onAction({ type: "select", id: node.id });
   };
   const selection = selectionColour(theme);
@@ -94,7 +110,7 @@ export function NativeOverview({ model, theme, presentation, onAction, visible =
             const emphasized = highlighted.has(edge.source) && highlighted.has(edge.target);
             return <View key={`${edge.id}:${index}`} accessible={false} pointerEvents="none" style={{ position: "absolute", left: Math.min(previous.x, point.x) - 1, top: Math.min(previous.y, point.y) - 1, width: Math.max(2, Math.abs(point.x - previous.x) + 2), height: Math.max(2, Math.abs(point.y - previous.y) + 2), borderRadius: 1, backgroundColor: emphasized ? selection : theme.border, opacity: presentation.selectedId && !emphasized ? 0.55 : 1 }} />;
           }))}
-          {layout.nodes.map(node => <NativeNode key={node.id} node={node} summary={nativeSummary(node, agents)} agent={agents.get(node.id)} theme={theme}
+          {layout.nodes.map(node => <NativeNode key={node.id} node={node} summary={nativeSummary(node, agents, roles, visibility)} agent={agents.get(node.id)} theme={theme} visibility={visibility}
             animated={animate && liveHosts.has(node.hostId)} delegated={delegated.has(node.id)} selected={presentation.selectedId === node.id} highlighted={highlighted.has(node.id)}
             onPress={() => activate(node)} onCollapse={id => onAction({ type: "collapse-group", id })} />)}
           {!layout.nodes.length ? <View style={{ position: "absolute", top: 60, left: 24, right: 24, alignItems: "center", gap: 4 }}>

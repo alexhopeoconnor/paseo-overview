@@ -2,14 +2,15 @@ import { useEffect, useMemo, useReducer, useState } from "react";
 import { View } from "react-native";
 import { NativeOverview } from "../client/native";
 import { OverviewHeader } from "../client/header";
+import { GroupMembers } from "../client/group-members";
 import { appearancePolicy, resolvedOverviewTheme, type AppearancePolicy } from "../client/appearance-policy";
 import { initialPresentation, parentScope, reconcilePresentation, reducePresentation } from "../client/presentation";
 import { createProjectView } from "../client/project-filter";
 import type { OverviewHostSummary, OverviewModel } from "../shared/model";
 import type { OverviewPresentation, PresentationAction } from "../shared/presentation";
 import type { ProjectView } from "../shared/project-view";
-import type { OverviewTheme } from "../shared/renderer";
-import { DEFAULT_APPEARANCE, type OverviewAppearance } from "../shared/settings";
+import type { AgentTarget, OverviewTheme } from "../shared/renderer";
+import { DEFAULT_APPEARANCE, DEFAULT_VISIBILITY, type OverviewAppearance, type OverviewVisibility, type VisibilityMode } from "../shared/settings";
 
 function hostChoicesFor(model: OverviewModel): OverviewHostSummary[] {
   return model.hosts.map(host => ({
@@ -44,15 +45,27 @@ function harnessReducer(state: OverviewPresentation, action: HarnessAction): Ove
 /** Actual components with the same controlled ownership boundary as OverviewScreen. */
 export function NativeHarness({
   model, theme, appearance: initialAppearance, visible = true, compact = true, hostChoices: choices, onState, onAppearance, onOpenAppearanceSettings,
+  initialVisibilityMode = "classic", visibilityDefaults = DEFAULT_VISIBILITY, onInspectGroup, onOpenAgent, onOpenVisibilitySettings,
 }: {
   model: OverviewModel; theme: OverviewTheme; appearance?: OverviewAppearance; visible?: boolean; compact?: boolean;
+  initialVisibilityMode?: VisibilityMode | null;
+  visibilityDefaults?: OverviewVisibility;
+  onInspectGroup?(groupId: string, memberIds: readonly string[]): void;
+  onOpenAgent?(target: AgentTarget): void;
+  onOpenVisibilitySettings?(): void;
   hostChoices?: readonly OverviewHostSummary[];
   onState?(value: OverviewPresentation): void;
   onAppearance?(value: OverviewAppearance, policy: AppearancePolicy): void;
   onOpenAppearanceSettings?(): void;
 }) {
-  const [presentation, dispatch] = useReducer(harnessReducer, undefined, initialPresentation);
+  // Existing native assertions explicitly retain Classic; new cases opt into
+  // Compact/All or follow host defaults via a null session override.
+  const [presentation, dispatch] = useReducer(harnessReducer, undefined,
+    () => ({ ...initialPresentation(), visibilityMode: initialVisibilityMode }));
   const [appearance, setAppearance] = useState<OverviewAppearance>(() => initialAppearance ?? DEFAULT_APPEARANCE);
+  const [inspectedGroup, setInspectedGroup] = useState<{ id: string; memberIds: readonly string[] } | null>(null);
+  const visibility = useMemo<OverviewVisibility>(() => ({ ...visibilityDefaults,
+    mode: presentation.visibilityMode ?? visibilityDefaults.mode }), [visibilityDefaults, presentation.visibilityMode]);
   const policy = useMemo(() => appearancePolicy(appearance), [appearance]);
   const effectiveTheme = useMemo(() => resolvedOverviewTheme(appearance.theme, theme), [appearance.theme, theme]);
   const hostChoices = useMemo(() => choices ?? hostChoicesFor(model), [choices, model]);
@@ -77,6 +90,9 @@ export function NativeHarness({
   return <View testID="overview-native-screen" style={{ flex: 1, minHeight: 0, height: "100%", backgroundColor: effectiveTheme.background }}>
     <OverviewHeader model={catalogue} view={view} presentation={presentation} hostChoices={hostChoices} theme={effectiveTheme} compact={compact}
       appearance={appearance}
+      visibility={{ override: presentation.visibilityMode, effective: visibility.mode,
+        onMode: mode => dispatch({ type: "set-visibility-mode", mode }),
+        onResetExpansions: () => dispatch({ type: "reset-expansions" }), onOpenSettings: onOpenVisibilitySettings }}
       onHostFilter={hostId => dispatch({ type: "set-host-filter", hostId })}
       onProjectFilter={projectIds => dispatch({ type: "set-project-filter", projectIds })}
       onProject={scope => dispatch({ type: "focus", scope })}
@@ -85,8 +101,14 @@ export function NativeHarness({
       onOpenAppearanceSettings={onOpenAppearanceSettings}
       onBack={() => dispatch({ type: "focus", scope: parentScope(presentation.scope, catalogue) })}
       onMotion={() => dispatch({ type: "set-motion", enabled: !presentation.motion })} />
-    <NativeOverview model={view.model} theme={effectiveTheme} presentation={presentation} visible={visible} onAction={dispatch}
+    <NativeOverview model={view.model} theme={effectiveTheme} presentation={presentation} visibility={visibility} visible={visible} onAction={dispatch}
+      onInspectGroup={(id, memberIds) => { setInspectedGroup({ id, memberIds }); onInspectGroup?.(id, memberIds); }}
       emptyMessage={noProjectsSelected ? "No projects selected" : undefined}
       onShowAll={noProjectsSelected ? showAllProjects : undefined} />
+    {inspectedGroup ? <GroupMembers model={view.model} theme={effectiveTheme} group={inspectedGroup}
+      onClose={() => setInspectedGroup(null)}
+      onShowNode={id => { dispatch({ type: "select", id }); setInspectedGroup(null); }}
+      onExpand={() => { dispatch({ type: "expand-group", id: inspectedGroup.id }); setInspectedGroup(null); }}
+      onOpenAgent={target => { setInspectedGroup(null); onOpenAgent?.(target); }} /> : null}
   </View>;
 }

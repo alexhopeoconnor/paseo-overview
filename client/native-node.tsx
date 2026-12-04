@@ -1,6 +1,7 @@
 import { Animated, Image, Pressable, StyleSheet, Text, View } from "react-native";
 import { useState } from "react";
 import type { OverviewNode } from "../shared/model";
+import type { OverviewVisibility } from "../shared/settings";
 import type { OverviewTheme } from "../shared/renderer";
 import { agentIdentity } from "./identity";
 import { identityAccent, nodeAppearance, selectionColour } from "./appearance";
@@ -20,9 +21,10 @@ export const summaryText = (summary: NativeSummary) => [
   summary.errors ? `${summary.errors} error${summary.errors === 1 ? "" : "s"}` : "", summary.unread ? `${summary.unread} unread` : "",
 ].filter(Boolean).join(" · ");
 
-export function NativeNode({ node, summary, agent, theme, animated, delegated, selected, highlighted, onPress, onCollapse }: {
+export function NativeNode({ node, summary, agent, theme, animated, delegated, selected, highlighted, visibility, onPress, onCollapse }: {
   node: NativeGraphNode; summary: NativeSummary; agent?: OverviewNode; theme: OverviewTheme;
   animated: boolean; delegated: boolean; selected: boolean; highlighted: boolean;
+  visibility: OverviewVisibility;
   onPress(): void; onCollapse(groupId: string): void;
 }) {
   const halo = useNativeHeartbeat(node.id, animated && summary.working > 0, summary.working);
@@ -38,7 +40,8 @@ export function NativeNode({ node, summary, agent, theme, animated, delegated, s
   const backingHeight = subagent ? backing : node.body.height;
   const corners = root ? 23 : workspace ? 14 : group ? 14 : subagent ? 6 : 10;
   const testKind = root ? node.kind : workspace ? "workspace" : group ? "completed" : "agent";
-  const action = root ? "Show workspaces" : workspace ? "Show agents" : group ? "Expand inactive subagents" : "Show agent details";
+  const groupNoun = visibility.mode === "compact" ? "agents" : "subagents";
+  const action = root ? "Show workspaces" : workspace ? "Show agents" : group ? (visibility.mode === "compact" ? "Inspect inactive agents" : "Expand inactive subagents") : "Show agent details";
   const groupStatus = group && node.inactiveGroup
     ? inactiveGroupSummary(node.inactiveGroup)
     : summaryText(summary);
@@ -47,7 +50,7 @@ export function NativeNode({ node, summary, agent, theme, animated, delegated, s
   const control = node.controlBounds;
   return <View style={{ position: "absolute", left: node.bounds.x, top: node.bounds.y, width: node.bounds.width, height: node.bounds.height }}>
     <Pressable testID={`overview-native-${testKind}:${node.id}`} accessibilityRole="button"
-      accessibilityLabel={`${agent ? `${identity.emoji} ${subagent ? "Subagent" : "Agent"}. ` : ""}${group ? `${node.memberIds?.length ?? 0} inactive subagents` : node.label}. ${agent ? statusLabel(agent) : groupStatus}. ${coverage}${delegated ? " Delegation connection." : ""} ${action}.`}
+      accessibilityLabel={`${agent ? `${identity.emoji} ${subagent ? "Subagent" : "Agent"}. ` : ""}${group ? `${node.memberIds?.length ?? 0} inactive ${groupNoun}` : node.label}. ${agent ? statusLabel(agent) : groupStatus}. ${coverage}${delegated ? " Delegation connection." : ""} ${action}.`}
       accessibilityState={group ? { expanded: false } : { selected }} onPress={onPress} style={styles.nodeHit}>
       <Animated.View pointerEvents="none" style={{ position: "absolute", left: local.left - 6, top: local.top - 6, width: node.body.width + 12, height: node.body.height + 12, borderRadius: corners + 6, backgroundColor: colour, ...halo }} />
       <View pointerEvents="none" style={{ position: "absolute", left: local.left + (node.body.width - backing) / 2, top: local.top + (node.body.height - backingHeight) / 2,
@@ -67,7 +70,7 @@ export function NativeNode({ node, summary, agent, theme, animated, delegated, s
       </View> : null}
       {delegated || agent?.rosterAvailability === "not_resident" || agent?.rosterAvailability === "unknown" ? <Text pointerEvents="none" style={{ position: "absolute", left: local.left + node.body.width + 1, top: local.top - 8, color: delegated ? theme.accent : theme.muted, fontSize: 12 }}>{delegated ? "↗" : "?"}</Text> : null}
     </Pressable>
-    {node.inactiveGroup?.expanded && control ? <Pressable testID={`overview-native-collapse:${node.inactiveGroup.id}`} accessibilityRole="button" accessibilityLabel={`Collapse ${node.inactiveGroup.memberIds.length} inactive subagents`} accessibilityState={{ expanded: true }} onPress={() => onCollapse(node.inactiveGroup!.id)} style={{ position: "absolute", left: control.x - node.bounds.x, top: control.y - node.bounds.y, width: control.width, height: control.height, minWidth: 44, minHeight: 44, alignItems: "center", justifyContent: "center", borderRadius: 10, borderWidth: 1, borderColor: theme.border, backgroundColor: theme.surface }}>
+    {node.inactiveGroup?.expanded && control ? <Pressable testID={`overview-native-collapse:${node.inactiveGroup.id}`} accessibilityRole="button" accessibilityLabel={`Collapse ${node.inactiveGroup.memberIds.length} inactive ${groupNoun}`} accessibilityState={{ expanded: true }} onPress={() => onCollapse(node.inactiveGroup!.id)} style={{ position: "absolute", left: control.x - node.bounds.x, top: control.y - node.bounds.y, width: control.width, height: control.height, minWidth: 44, minHeight: 44, alignItems: "center", justifyContent: "center", borderRadius: 10, borderWidth: 1, borderColor: theme.border, backgroundColor: theme.surface }}>
       <Text numberOfLines={1} style={{ color: selection, fontSize: 12, fontWeight: "600" }}>{collapseLabel(node.inactiveGroup.memberIds.length)}</Text>
     </Pressable> : null}
   </View>;

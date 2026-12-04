@@ -11,10 +11,12 @@ function readExpectation(env) {
   const runtimeVersion = env.OVERVIEW_EXPECT_RUNTIME_VERSION;
   const packageSha256 = env.OVERVIEW_EXPECT_PACKAGE_SHA256;
   const chatPreviewSettings = env.OVERVIEW_EXPECT_CHAT_PREVIEW_SETTINGS;
+  const clientApproval = env.OVERVIEW_EXPECT_CLIENT_APPROVAL;
+  assert.ok(clientApproval === "required" || clientApproval === "not-present", "Set OVERVIEW_EXPECT_CLIENT_APPROVAL to required or not-present for the actual host");
   assert.match(runtimeVersion ?? "", /^[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9]+(?:[.-][A-Za-z0-9]+)*)?$/, "Set OVERVIEW_EXPECT_RUNTIME_VERSION to the tested package runtime version");
   assert.match(packageSha256 ?? "", /^[a-f0-9]{64}$/, "Set OVERVIEW_EXPECT_PACKAGE_SHA256 to the exact tested package SHA256");
   assert.ok(chatPreviewSettings === "required" || chatPreviewSettings === "not-applicable", "Set OVERVIEW_EXPECT_CHAT_PREVIEW_SETTINGS to required or not-applicable");
-  return { runtimeVersion, packageSha256, chatPreviewSettings };
+  return { runtimeVersion, packageSha256, chatPreviewSettings, clientApproval };
 }
 
 async function freePort() {
@@ -39,6 +41,82 @@ async function sha256(file) {
   const hash = createHash("sha256");
   for await (const chunk of fs.createReadStream(file)) hash.update(chunk);
   return hash.digest("hex");
+}
+
+// Exercise the supported configuration and revision APIs against this run's
+// disposable daemon. Removing a plugin is deliberately avoided: the host's
+// remove operation also deletes its settings directory.
+async function checkRollbackCoexistence({ client, page, state, payload, baseline, waitFor, output }) {
+  assert.ok(fs.statSync(baseline).isDirectory(), "Rollback input is a prepared plugin directory");
+  const prior = readPluginIdentity(baseline);
+  const read = id => client.invokePluginRpc("overview", `settings.${id}.read`, {});
+  const write = (id, revision, values) => client.invokePluginRpc("overview", `settings.${id}.write`, { revision, values });
+  const appearance = await read("appearance");
+  assert.equal(appearance.status, "ready");
+  const savedAppearance = await write("appearance", appearance.revision, { ...appearance.values, theme: "dark", background: "static" });
+  assert.equal(savedAppearance.status, "saved");
+  const visibility = await read("visibility");
+  assert.equal(visibility.status, "ready");
+  const savedVisibility = await write("visibility", visibility.revision, { ...visibility.values, mode: "all", groupWorkspaceAgents: false });
+  assert.equal(savedVisibility.status, "saved");
+  const appearanceFile = path.join(state, "plugin-settings", "overview", "appearance.json");
+  const visibilityFile = path.join(state, "plugin-settings", "overview", "visibility.json");
+  const beforeAppearance = fs.readFileSync(appearanceFile);
+  const beforeVisibility = fs.readFileSync(visibilityFile);
+  const select = async directory => {
+    await client.patchDaemonConfig({ plugins: { overview: { source: "directory", path: directory, enabled: true } } });
+    const item = await client.reloadPlugin("overview");
+    assert.equal(item.status, "running");
+    assert.equal(item.path, directory);
+    assert.ok((await client.getPluginCatalog()).some(entry => entry.id === "overview" && entry.clientBundle), "Selected plugin publishes its client bundle");
+  };
+  await select(baseline);
+  assert.deepEqual(fs.readFileSync(appearanceFile), beforeAppearance, "Prior plugin preserves unrelated appearance bytes");
+  assert.deepEqual(fs.readFileSync(visibilityFile), beforeVisibility, "Prior plugin preserves the unknown visibility document");
+  assert.deepEqual((await read("appearance")).values, savedAppearance.values, "Prior plugin can read the saved appearance");
+  await page.reload();
+  await page.getByRole("button", { name: "Overview", exact: true }).click();
+  await page.getByTestId("overview-screen").waitFor({ state: "visible" });
+  await page.getByTestId("overview-canvas-host").locator("canvas").waitFor({ state: "visible" });
+  await page.screenshot({ path: path.join(output, "rollback-prior.png") });
+  await select(payload);
+  assert.deepEqual(fs.readFileSync(appearanceFile), beforeAppearance, "Candidate reselection preserves appearance bytes");
+  assert.deepEqual(fs.readFileSync(visibilityFile), beforeVisibility, "Candidate reselection preserves visibility bytes");
+  assert.deepEqual((await read("visibility")).values, savedVisibility.values, "Candidate reads the saved visibility after rollback");
+  assert.deepEqual((await read("appearance")).values, savedAppearance.values);
+  await page.reload();
+  await page.getByRole("button", { name: "Overview", exact: true }).click();
+  await page.getByTestId("overview-screen").waitFor({ state: "visible" });
+  await waitFor(async () => await page.getByTestId("overview-visibility").count() === 1, "Candidate visibility control after reselection");
+  await page.getByTestId("overview-visibility").click();
+  await page.getByTestId("overview-visibility-use-saved").click();
+  await page.getByTestId("overview-visibility").click();
+  assert.match(await page.getByTestId("overview-visibility-use-saved").innerText(), /all/i, "Saved mode survives prior-plugin selection");
+  await page.screenshot({ path: path.join(output, "rollback-candidate.png") });
+  await page.getByTestId("overview-visibility-settings-link").click();
+  await page.getByTestId("overview-visibility-settings").waitFor({ state: "visible" });
+  await page.getByTestId("overview-visibility-mode").waitFor({ state: "visible" });
+  for (const id of ["overview-visibility-workspace", "overview-visibility-subagent-unread", "overview-visibility-main-unread", "overview-visibility-routine", "overview-visibility-reset"]) {
+    await page.getByTestId(id).waitFor({ state: "visible" });
+  }
+  await page.screenshot({ path: path.join(output, "visibility-settings.png") });
+  // Corrupt only this disposable daemon's file to simulate an already-invalid
+  // document; normal settings writes above use the supported revision API.
+  const invalidFixture = Buffer.from('{ "version": 1, "values": { "mode": "not-a-mode" } }\n');
+  fs.writeFileSync(visibilityFile, invalidFixture);
+  assert.equal((await read("visibility")).status, "invalid");
+  await page.reload();
+  await page.getByTestId("overview-visibility-invalid").waitFor({ state: "visible" });
+  assert.deepEqual(fs.readFileSync(visibilityFile), invalidFixture, "Invalid document remains untouched before an explicit reset");
+  await page.screenshot({ path: path.join(output, "visibility-invalid.png") });
+  await page.getByTestId("overview-visibility-invalid-reset").getByRole("button", { name: "Reset", exact: true }).click();
+  await waitFor(async () => (await read("visibility")).status === "ready", "Explicit invalid-document recovery");
+  assert.deepEqual((await read("visibility")).values, { mode: "compact", groupWorkspaceAgents: true,
+    subagentUnread: "group", mainAgentUnread: "visible", routineActivity: "group" });
+  assert.deepEqual(fs.readFileSync(appearanceFile), beforeAppearance, "Invalid visibility recovery leaves appearance unchanged");
+  return { prior, visibility: savedVisibility.values, appearance: savedAppearance.values,
+    appearanceSha256: createHash("sha256").update(beforeAppearance).digest("hex"),
+    visibilitySha256: createHash("sha256").update(beforeVisibility).digest("hex") };
 }
 
 async function assistantMessageText(message) {
@@ -199,6 +277,11 @@ async function run() {
   const { WebSocket } = require("/fork/node_modules/ws");
   const packageRoot = process.env.OVERVIEW_TEST_PACKAGE_ROOT || "/package";
   const preparedPluginDir = process.env.OVERVIEW_TEST_PLUGIN_DIR;
+  if (process.env.OVERVIEW_EXPECT_ROLLBACK === "required") {
+    assert.ok(process.env.OVERVIEW_TEST_ROLLBACK_PLUGIN_DIR, "Required rollback coexistence needs the prior prepared plugin directory");
+  } else if (process.env.OVERVIEW_EXPECT_ROLLBACK !== undefined) {
+    throw new Error("OVERVIEW_EXPECT_ROLLBACK, when set, must be required");
+  }
   const output = fs.mkdtempSync("/out/run-");
   const state = path.join(output, "state");
   fs.mkdirSync(state, { mode: 0o700 });
@@ -256,6 +339,12 @@ async function run() {
     assert.equal(installed.status, "running");
     const catalog = await client.getPluginCatalog();
     assert.ok(catalog.some(plugin => plugin.id === "overview" && plugin.clientBundle));
+    const defaultVisibility = await client.invokePluginRpc("overview", "settings.visibility.read", {});
+    assert.deepEqual(defaultVisibility.values, { mode: "compact", groupWorkspaceAgents: true,
+      subagentUnread: "group", mainAgentUnread: "visible", routineActivity: "group" }, "A missing host document uses the complete Compact defaults");
+    assert.equal(defaultVisibility.status, "ready");
+    assert.equal(defaultVisibility.revision, "missing");
+    assert.equal(fs.existsSync(path.join(state, "plugin-settings", "overview", "visibility.json")), false, "Reading defaults must not write a document");
     browser = await chromium.launch({ headless: true, args: ["--no-sandbox", "--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"] });
     page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
     page.on("pageerror", error => pageErrors.push(error.message));
@@ -318,13 +407,57 @@ async function run() {
       });
     });
     await page.addInitScript(() => localStorage.setItem("@paseo:onboarding", JSON.stringify({ completedAt: "1970-01-01" })));
+    const approvalServerId = client.getLastServerInfoMessage()?.serverId;
+    assert.ok(approvalServerId, "Exact connected daemon must provide a server ID");
+    if (expectation.clientApproval === "required") {
+      // Observe the host's existing evaluatePluginSource boundary without changing the plugin bundle.
+      // The positive control below proves that this hook sees evaluation after explicit consent.
+      await page.addInitScript(({ serverId }) => {
+        const sourceUrl = `paseo-plugin://${encodeURIComponent(serverId)}/overview/index.client.js`;
+        const NativeFunction = globalThis.Function;
+        const events = [];
+        Object.defineProperty(globalThis, "__overviewAcceptanceEvaluation", { value: events });
+        const observe = args => {
+          const body = args.length ? args[args.length - 1] : undefined;
+          if (typeof body === "string" && body.includes(`//# sourceURL=${sourceUrl}`)) events.push({ at: Date.now(), sourceUrl });
+        };
+        globalThis.Function = new Proxy(NativeFunction, {
+          apply(target, thisArg, args) { observe(args); return Reflect.apply(target, thisArg, args); },
+          construct(target, args, newTarget) { observe(args); return Reflect.construct(target, args, newTarget); },
+        });
+      }, { serverId: approvalServerId });
+    }
     const response = await page.goto(`http://${listen}/`);
     assert.equal(response.status(), 200);
     assert.equal(await page.evaluate(() => typeof window.paseoDesktop), "undefined");
     assert.equal(await page.evaluate(() => window.__PASEO_INITIAL_DAEMON_CONNECTION__?.listen), listen);
+    if (expectation.clientApproval === "required") {
+      const sheet = page.getByTestId("plugin-execution-approval");
+      await sheet.waitFor({ state: "visible", timeout: 30_000 });
+      const pluginText = await page.getByTestId("plugin-execution-approval-plugin").innerText();
+      const hostText = await page.getByTestId("plugin-execution-approval-host").innerText();
+      assert.match(pluginText, /(?:^|[^a-z0-9_-])overview(?:$|[^a-z0-9_-])/i, "Consent targets Overview");
+      assert.ok(hostText.includes(approvalServerId), "Consent targets the exact connected host");
+      assert.equal(await page.getByTestId("overview-screen").count(), 0, "Overview screen is absent before consent");
+      assert.equal(await page.getByRole("button", { name: "Overview", exact: true }).count(), 0, "Overview contribution is absent before consent");
+      assert.deepEqual(await page.evaluate(() => globalThis.__overviewAcceptanceEvaluation), [], "Overview client bundle was not evaluated before consent");
+      await page.screenshot({ path: path.join(output, "client-approval-before.png") });
+      await sheet.getByRole("button", { name: "Allow", exact: true }).click();
+      await waitFor(async () => (await page.evaluate(() => globalThis.__overviewAcceptanceEvaluation)).length > 0, "Overview client evaluation after scoped UI approval");
+      await sheet.waitFor({ state: "hidden", timeout: 30_000 });
+      const evaluations = await page.evaluate(() => globalThis.__overviewAcceptanceEvaluation);
+      fs.writeFileSync(path.join(output, "client-approval.json"), JSON.stringify({ serverId: approvalServerId, pluginId: "overview", pluginText, hostText, beforeEvaluationCount: 0, afterEvaluationCount: evaluations.length, evaluations, decision: "Allow through actual sheet UI" }, null, 2));
+    }
     await page.getByRole("button", { name: "Overview", exact: true }).click();
     await page.getByTestId("overview-screen").waitFor({ state: "visible" });
     await page.getByTestId("overview-canvas-host").locator("canvas").waitFor({ state: "visible" });
+    // A missing host document defaults to Compact. The existing regression
+    // fixture below exercises Classic, so select it explicitly for that run.
+    await page.getByTestId("overview-visibility").click();
+    await page.getByTestId("overview-visibility-panel").waitFor({ state: "visible" });
+    assert.equal(await page.getByTestId("overview-visibility-use-saved").getAttribute("aria-checked"), "true", "Fresh session uses saved visibility defaults");
+    assert.match(await page.getByTestId("overview-visibility-use-saved").innerText(), /compact/i, "Missing document defaults to Compact");
+    await page.getByTestId("overview-visibility-classic").click();
     for (const control of ["overview-host-filter", "overview-project-filter", "overview-motion", "overview-appearance", "overview-fullscreen"]) {
       assert.ok(await page.getByTestId(control).locator("svg").count() > 0, `${control} renders its public host icon`);
     }
@@ -499,6 +632,58 @@ async function run() {
     const projectRoot = page.locator('[data-overview-kind="project"][aria-label^="Projects,"]');
     await projectRoot.click();
     await delay(500);
+    // Exercise the actual compiled Compact list separately from Classic's
+    // expand-on-click behavior below. The selected target must be a real node.
+    await page.getByTestId("overview-visibility").click();
+    await page.getByTestId("overview-visibility-compact").click();
+    const compactGroupId = await waitFor(async () => page.locator('[data-overview-kind="completed-group"]').evaluateAll(nodes =>
+      nodes.find(node => JSON.parse(node.dataset.overviewMembers || "[]").length >= 3)?.dataset.overviewId), "Compact group with at least three members");
+    const compactGroup = page.locator(`[data-overview-id=${JSON.stringify(compactGroupId)}]`);
+    await compactGroup.waitFor({ state: "visible" });
+    const compactMembers = JSON.parse(await compactGroup.getAttribute("data-overview-members"));
+    assert.ok(compactMembers.length >= 3, "Compact group contains enough real siblings to remain grouped after Show");
+    await compactGroup.focus();
+    await page.keyboard.press("Enter");
+    await page.getByTestId("overview-group-list").waitFor({ state: "visible" });
+    assert.equal(await page.getByTestId("overview-selection").count(), 0, "Group inspection does not select a synthetic agent");
+    const compactSearch = page.getByTestId("overview-group-search");
+    await compactSearch.fill("no-such-agent-in-fixture");
+    await page.getByTestId("overview-group-empty").waitFor({ state: "visible" });
+    await compactSearch.fill("");
+    await page.getByTestId("overview-group-close").click();
+    await waitFor(() => page.evaluate(id => document.activeElement?.getAttribute("data-overview-id") === id, compactGroupId), "Keyboard focus returns to the inspected group");
+    await page.keyboard.press("Enter");
+    await page.getByTestId("overview-group-list").waitFor({ state: "visible" });
+    const compactMember = compactMembers[0];
+    await page.getByTestId(`overview-group-show:${compactMember}`).click();
+    await page.getByTestId("overview-selection").waitFor({ state: "visible" });
+    await waitFor(async () => await page.locator(`[data-overview-id=${JSON.stringify(compactMember)}]`).count() === 1, "Show reveals the chosen real member");
+    const stillRepresented = await page.locator('[data-overview-kind="completed-group"]').evaluateAll(nodes => nodes.flatMap(node => JSON.parse(node.dataset.overviewMembers || "[]")));
+    assert.ok(compactMembers.slice(1).some(id => stillRepresented.includes(id)), "Show leaves siblings represented as a group");
+    await page.getByTestId("overview-details-close").click();
+    const siblingGroupId = await page.locator('[data-overview-kind="completed-group"]').evaluateAll((nodes, sibling) =>
+      nodes.find(node => JSON.parse(node.dataset.overviewMembers || "[]").includes(sibling))?.dataset.overviewId, compactMembers.find(id => stillRepresented.includes(id)));
+    assert.ok(siblingGroupId, "A remaining sibling has a current group");
+    const siblingGroup = page.locator(`[data-overview-id=${JSON.stringify(siblingGroupId)}]`);
+    const siblingMembers = JSON.parse(await siblingGroup.getAttribute("data-overview-members"));
+    await siblingGroup.click();
+    await page.getByTestId("overview-group-list").waitFor({ state: "visible" });
+    await page.getByTestId("overview-group-expand").click();
+    await waitFor(async () => {
+      const visible = new Set(await page.locator('[data-overview-id]').evaluateAll(nodes => nodes.map(node => node.dataset.overviewId)));
+      return siblingMembers.every(id => visible.has(id));
+    }, "Expand branch reveals the remaining real siblings");
+    await page.getByTestId("overview-visibility").click();
+    await page.getByTestId("overview-visibility-all").click();
+    await waitFor(async () => await page.locator('[data-overview-kind="completed-group"]').count() === 0, "All bypasses grouping");
+    await page.getByTestId("overview-visibility").click();
+    await page.getByTestId("overview-visibility-use-saved").click();
+    await page.getByTestId("overview-visibility").click();
+    assert.equal(await page.getByTestId("overview-visibility-use-saved").getAttribute("aria-checked"), "true", "Use saved clears the session override");
+    await page.getByTestId("overview-visibility-reset-expansions").click();
+    await page.getByTestId("overview-visibility").click();
+    await page.getByTestId("overview-visibility-classic").click();
+    await waitFor(async () => await page.locator('[data-overview-kind="completed-group"]').count() > 0, "Classic restores collapsed groups");
     const groupsBeforeFocus = await page.locator('[data-overview-kind="completed-group"]').count();
     assert.ok(groupsBeforeFocus > 0, "Focus preserves explicit inactive groups");
     const denseGroup = geometry.nodes.find(node => node.kind === "completed-group" && node.members.length === 36);
@@ -740,6 +925,29 @@ async function run() {
       await waitFor(async () => (await assistantMessageText(customMessage)).includes("ACCEPTANCE_RESPONSE_END"), "one-way chat expansion still works");
       assert.equal(await customMessage.getByText("Show less",{exact:true}).count(),0);
     }
+    // Explicit chat navigation is exercised only after the passive-operation
+    // assertions: opening a real chat may itself load its provider session.
+    await page.goto(overviewUrl);
+    await page.getByTestId("overview-screen").waitFor({ state: "visible" });
+    await page.getByTestId("overview-visibility").click();
+    await page.getByTestId("overview-visibility-compact").click();
+    await waitFor(async () => await page.locator('[data-overview-kind="completed-group"]').count() > 0, "Compact group for chat navigation");
+    const chatGroup = page.locator('[data-overview-kind="completed-group"]').first();
+    const chatMembers = JSON.parse(await chatGroup.getAttribute("data-overview-members"));
+    const chatMember = chatMembers.find(id => {
+      const parts = id.split(":").map(decodeURIComponent);
+      return parts[0] === approvalServerId && agents.some(agent => agent.id === parts[2]);
+    });
+    assert.ok(chatMember, "Compact group contains a real agent or native member's parent");
+    const chatAgent = agents.find(agent => agent.id === decodeURIComponent(chatMember.split(":")[2]));
+    assert.ok(chatAgent.workspaceId, "Compact chat target has a real workspace");
+    await chatGroup.click();
+    await page.getByTestId(`overview-group-chat:${chatMember}`).click();
+    await page.waitForURL(url => url.pathname.includes(`/h/${approvalServerId}/`) && decodeURIComponent(url.pathname).includes(`/workspace/${chatAgent.workspaceId}`));
+    await page.goto(overviewUrl);
+    await page.getByTestId("overview-screen").waitFor({ state: "visible" });
+    await page.getByTestId("overview-visibility").click();
+    await page.getByTestId("overview-visibility-classic").click();
     const archivedParentIds = new Set(denseParents.map(agent => agent.id));
     const nativeCounts = {
       before: nativeFixtureCount,
@@ -748,16 +956,28 @@ async function run() {
     const archiveRefit = await checkArchiveRefit({ page, client, overviewUrl, workspaceId: denseWorkspace.workspaceId, agents, nativeCounts, output });
     const multipleHosts = await checkMultipleHosts({ page, cli, env, output, overviewUrl, directory: directories[0], freePort, waitFor, DaemonClient, WebSocket, runtimeVersion: status.version, expectedOfflineErrors, onRemoteShutdown, localClient: client, localAgent: agents[0] });
     fs.writeFileSync(path.join(output, "multi-host.json"), JSON.stringify(multipleHosts, null, 2));
+    const rollbackDirectory = process.env.OVERVIEW_TEST_ROLLBACK_PLUGIN_DIR;
+    const rollbackCoexistence = rollbackDirectory
+      ? await checkRollbackCoexistence({ client, page, state, payload, baseline: rollbackDirectory, waitFor, output })
+      : null;
     assert.deepEqual(pageErrors,[]);
     assert.deepEqual(consoleErrors,[]);
     const result={ok:true,...identity,expectation,runtimeVersion:status.version,packagedGrid,multipleHosts,expectedOfflineErrors,projectCount:7,workspaceCount:14,managedCount:18,nativeFixtureCount,nativeRosterSource:"sanitised delayed transport fixture after real passive RPC",proxiedPages,binaryFrames,geometry,consoleErrors,pageErrors,overviewRequestTypes:[...new Set(overviewRequests)],checks:["two exact hosts without remote Overview installation", "host/project filters and correct-host chat", "project checkbox draft Apply/Cancel/Escape and selected-set framing", "explicit empty selection and Show all", "offline-host isolation without provider wakeups", "exact packaged daemon","compiled grid visible in both themes","compiled perspective room coverage","compiled grid pause","persisted quick theme and background modes","real plugin compiler","served browser UI","cold multi-project load","real five-item directory pagination","delayed native branch fixture","all projects including empty","project/workspace focus","selection/Escape","empty project live icon and rename without movement","dynamic project add/remove","zero provider wakeups","live activity","readable additive streaming","real element fullscreen and state preservation","fullscreen navigation exit","no Overview mutations","bounded floating details card", "synthetic visibility restore with delayed rosters", "explicit inactive groups", "36-member dense group expand/collapse/re-expand", "stable emoji roles", "unchanged graph dimensions on selection","explicit Open chat navigation","Overview remount after chat", ...(expectation.chatPreviewSettings === "required" ? ["default chat preview collapse and one-way expansion", "bounded Overview previews independent of chat preferences", "stock chat preview disable/enable and one-way expansion"] : [])]};
+    if (expectation.clientApproval === "required") result.checks.push("Overview client evaluation blocked until exact-host scoped UI approval");
     result.structuredCommunication = structuredCommunication;
     result.archiveRefit = archiveRefit;
+    result.rollbackCoexistence = rollbackCoexistence;
+    result.checks.push("Compact group inspection, search, single-member Show and separate branch expansion", "All mode and session return to saved default");
+    if (rollbackCoexistence) result.checks.push("prior plugin selection and candidate restoration preserve visibility and appearance settings", "invalid visibility document retained until explicit UI reset");
     result.checks.push("structured communication retained after pulse expiry", "authoritative archive refits without refresh and preserves selection", "workspace Undo restores the graph");
     fs.writeFileSync(path.join(output, "results.json"), JSON.stringify(result, null, 2));
     console.log(JSON.stringify({ ok: true, output, runtimeVersion: status.version, origin: identity.origin }));
   } catch (error) {
     if (page) {
+      if (expectation.clientApproval === "required") {
+        const evaluations = await page.evaluate(() => globalThis.__overviewAcceptanceEvaluation ?? null).catch(() => null);
+        fs.writeFileSync(path.join(output, "client-approval-failure.json"), JSON.stringify({ evaluations }, null, 2));
+      }
       await page.screenshot({ path: path.join(output, "failure.png") }).catch(() => {});
       fs.writeFileSync(path.join(output, "page.txt"), await page.locator("body").innerText().catch(() => ""));
     }

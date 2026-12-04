@@ -176,6 +176,28 @@ async function capturedReplay(browser, fixturePath, errors) {
     assert.equal(full.filter(item => item.kind === 'project').length, 7);
     assert.equal(full.filter(item => item.kind === 'workspace').length, 14);
     checkRepresentation(full);
+    // This fixture starts explicitly in Classic; inspect Compact separately
+    // without converting the synthetic group into an agent selection.
+    await page.evaluate(() => window.overviewTest.visibilityPolicy({ mode: 'compact' }));
+    await settle(page);
+    const compactGroup = page.locator('[data-overview-kind="completed-group"]').first();
+    assert.ok(await compactGroup.count(), 'Compact exposes a collapsed group');
+    const compactId = await compactGroup.getAttribute('data-overview-id');
+    const compactMembers = JSON.parse(await compactGroup.getAttribute('data-overview-members'));
+    await compactGroup.focus();
+    await page.keyboard.press('Enter');
+    await settle(page);
+    const inspected = await page.evaluate(() => window.overviewTest.state.inspectedGroup);
+    assert.equal(inspected.groupId, compactId);
+    assert.deepEqual(inspected.memberIds, compactMembers);
+    assert.equal(await page.evaluate(() => window.overviewTest.state.selected), null, 'Inspect does not select a synthetic group');
+    assert.equal(await node(page, compactId).count(), 1, 'Inspect does not expand the branch');
+    await page.evaluate(() => window.overviewTest.visibilityPolicy({ mode: 'all' }));
+    await settle(page);
+    assert.equal(await page.locator('[data-overview-kind="completed-group"]').count(), 0, 'All renders without groups');
+    await page.evaluate(() => window.overviewTest.visibilityPolicy({ mode: 'classic' }));
+    await settle(page);
+    assert.deepEqual((await inspect(page)).map(item => item.id).sort(), full.map(item => item.id).sort(), 'Classic restores the original representation');
     assert.equal(full.find(item => item.id === 'a0-0').role, 'agent');
     assert.equal(full.find(item => item.id === 'a0-3').role, 'subagent', 'Managed subordinate uses child styling');
     assert.equal(full.find(item => item.id === 'a8-0').role, 'agent', 'Remote delegation retains workspace ownership');
@@ -588,6 +610,8 @@ async function capturedReplay(browser, fixturePath, errors) {
     await page.screenshot({ path: `${output}/desktop-filtered.png` });
     await node(page, 'p0').click();
     await settle(page);
+    await page.evaluate(() => window.overviewTest.visibilityPolicy({ mode: 'compact' }));
+    await settle(page);
     await page.evaluate(() => window.overviewTest.filter(['p6']));
     await settle(page);
     assert.equal(await page.evaluate(() => window.overviewTest.state.focused), null);
@@ -612,7 +636,7 @@ async function capturedReplay(browser, fixturePath, errors) {
     const emptyView = await page.evaluate(() => window.overviewTest.filterEvidence());
     assert.equal(emptyView.geometry.length, 0); assert.equal(emptyView.clouds.length, 0);
     assert.equal(emptyView.catalog.length, 7);
-    await page.evaluate(() => { window.overviewTest.filter(null); window.overviewTest.motion(false); });
+    await page.evaluate(() => { window.overviewTest.filter(null); window.overviewTest.motion(false); window.overviewTest.visibilityPolicy({ mode: 'classic' }); });
     await settle(page);
     await page.evaluate(() => window.overviewTest.installShaderObserver());
     assert.equal(await page.evaluate(() => window.overviewTest.injectAmbientShaderFailure()), true, 'Acceptance can inject an ambient-only shader failure');

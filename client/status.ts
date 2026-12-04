@@ -28,8 +28,9 @@ function runtimeStatusLabel(node: OverviewNode): string {
   if (needsInput(node)) return "Waiting for permission";
   if (node.state === "working") return "Working";
   const outcome = node.state === "closed" ? "Closed" : node.state === "canceled" ? "Canceled" : undefined;
-  if (node.attention && node.attentionReason === "finished") return `${outcome ?? "Finished"} · unread result`;
-  if (node.attention) return outcome ? `${outcome} · needs review` : "Needs review";
+  const unavailable = node.state === "unknown" ? "Status unavailable" : undefined;
+  if (node.attention && node.attentionReason === "finished") return `${outcome ?? unavailable ?? "Finished"} · unread result`;
+  if (node.attention) return outcome ? `${outcome} · needs review` : unavailable ? `${unavailable} · needs review` : "Needs review";
   if (outcome) return outcome;
   if (node.state === "finished") return "Finished";
   if (node.state === "idle") return "Idle";

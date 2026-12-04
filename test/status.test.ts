@@ -39,6 +39,17 @@ describe("status presentation", () => {
     expect(statusLabel(node({ state: "working", attention: true, attentionReason: "finished" }))).toBe("Working");
   });
 
+  it("keeps unknown runtime and historical unread completion as separate facts", () => {
+    const unknown = node({ state: "unknown", attention: true, attentionReason: "finished" });
+    expect(statusLabel(unknown)).toBe("Status unavailable · unread result");
+    expect(statusColour(unknown, theme)).toBe(theme.accent);
+    expect(needsInput(unknown)).toBe(false);
+    expect(hasError(unknown)).toBe(false);
+    const unknownPermission = node({ state: "unknown", attention: true, attentionReason: "permission" });
+    expect(statusLabel(unknownPermission)).toBe("Waiting for permission");
+    expect(needsInput(unknownPermission)).toBe(true);
+  });
+
   it("preserves terminal outcomes while explaining unread, stale and refreshing information", () => {
     for (const [state, label] of [["closed", "Closed"], ["canceled", "Canceled"]] as const) {
       expect(statusLabel(node({ state, attention: true, attentionReason: "finished" }))).toBe(`${label} · unread result`);
