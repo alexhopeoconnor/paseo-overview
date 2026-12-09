@@ -111,7 +111,11 @@ export class AssistantPreviewBuffer {
       stream.clipped = true;
     }
     stream.inputAt = now;
-    stream.due ??= Math.max(now + WAIT_MS, (stream.shownAt ?? -Infinity) + CADENCE_MS);
+    // A first window that already overflowed holds enough text for a bounded
+    // excerpt. Queued timeline deliveries can finish a long turn before the
+    // normal fragment deadline fires.
+    if (overflow && !stream.last) this.publishExcerpt(nodeId, stream, now);
+    else stream.due ??= Math.max(now + WAIT_MS, (stream.shownAt ?? -Infinity) + CADENCE_MS);
     while (this.streams.size > STREAM_LIMIT) this.streams.delete(this.streams.keys().next().value!);
     this.schedule();
   }
@@ -141,6 +145,17 @@ export class AssistantPreviewBuffer {
     this.timer = undefined;
   }
 
+  private publishExcerpt(id: string, stream: Stream, now: number): void {
+    stream.due = undefined;
+    const pending = stream.pending;
+    const preview = latestExcerpt(stream, false);
+    if (stream.pending !== pending && stream.pending.trim()) stream.due = now + CADENCE_MS;
+    if (!preview || stream.last && preview.detail === stream.last.detail && preview.truncated === stream.last.truncated) return;
+    stream.last = preview;
+    stream.shownAt = now;
+    this.emit(id, stream.sourceKey, preview);
+  }
+
   private schedule(): void {
     if (this.timer !== undefined) clearTimeout(this.timer);
     this.timer = undefined;
@@ -153,14 +168,7 @@ export class AssistantPreviewBuffer {
       for (const [id, stream] of this.streams) {
         if (now - stream.inputAt >= IDLE_MS) { this.streams.delete(id); continue; }
         if (stream.due === undefined || stream.due > now) continue;
-        stream.due = undefined;
-        const pending = stream.pending;
-        const preview = latestExcerpt(stream, false);
-        if (stream.pending !== pending && stream.pending.trim()) stream.due = now + CADENCE_MS;
-        if (!preview || stream.last && preview.detail === stream.last.detail && preview.truncated === stream.last.truncated) continue;
-        stream.last = preview;
-        stream.shownAt = now;
-        this.emit(id, stream.sourceKey, preview);
+        this.publishExcerpt(id, stream, now);
       }
       this.schedule();
     }, Math.max(0, due - Date.now()));

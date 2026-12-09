@@ -127,6 +127,30 @@ describe("assistant previews", () => {
     expect(preview.detail).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u);
   });
 
+  it("publishes a clipped first window even if the rest of the turn arrives before the fragment deadline", async () => {
+    const { append, emit, buffer } = setup();
+    append("A complete observation. ".repeat(2000) + "Next");
+    expect(emit).toHaveBeenCalledExactlyOnceWith("node", "message", {
+      title: "Assistant update", detail: "… A complete observation.", truncated: true,
+    });
+    await vi.advanceTimersByTimeAsync(300);
+    append(" observation finished.");
+    expect(emit).toHaveBeenCalledTimes(1);
+    expect(buffer.finish("node")?.detail).toBe("Next observation finished.");
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("paces further oversized updates after the first excerpt", async () => {
+    const { append, emit } = setup();
+    append("First update. ".repeat(200));
+    append("Second update. ".repeat(200));
+    await vi.advanceTimersByTimeAsync(999);
+    expect(emit).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(emit).toHaveBeenCalledTimes(2);
+    expect(emit.mock.lastCall?.[2].detail).toBe("… Second update.");
+  });
+
   it("returns final short text immediately and cancels its scheduled preview", async () => {
     const { append, emit, buffer } = setup();
     append("Do"); append("ne.");
