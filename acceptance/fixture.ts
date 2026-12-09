@@ -27,7 +27,9 @@ export const native: OverviewNode[] = Array.from({ length: 43 }, (_, index) => (
   parentId: index<28 ? "a0-0" : index<36 ? "a0-1" : index<39 ? "a0-2" : "a9-0",
   label: `Inspect subsystem ${index + 1}`,
   state: index < 3 ? "working" : index === 6 ? "error" : "finished",
-  attention: index === 6, attentionReason: index === 6 ? "error" : null,
+  // An ordinary unread completion remains collapsed, while its unread state
+  // must remain perceptible in the group and after expansion.
+  attention: index === 6 || index === 9, attentionReason: index === 6 ? "error" : index === 9 ? "finished" : null,
   provider: "codex",
 }));
 export const projects = names.map((name, index) => ({ hostId: fixtureHost.id, id: `p${index}`, projectId: `raw-p${index}`, name, iconUrl: icon(index), workspaceIds: workspaces.filter(w => w.projectId === `raw-p${index}`).map(w => w.id) }));

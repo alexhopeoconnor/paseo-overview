@@ -39,7 +39,7 @@ const cleanup = native.default({
   openSettings() {},
 });
 const contributions = registered.map(({ kind, id }) => `${kind}:${id}`).sort();
-const expected = ["screen:overview", "settings:appearance", "settings:visibility", "sidebar:overview"].sort();
+const expected = ["screen:overview", "settings:appearance", "sidebar:overview"].sort();
 if (JSON.stringify(contributions) !== JSON.stringify(expected) ||
     registered.find(item => item.kind === "screen")?.title !== "Overview") {
   throw new Error(`Unexpected client contributions: ${JSON.stringify(contributions)}`);

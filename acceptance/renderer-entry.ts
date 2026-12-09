@@ -5,7 +5,7 @@ import type { OverviewCommunication, OverviewModel, OverviewHostState } from "..
 import type { OverviewScope, PresentationAction } from "../shared/presentation";
 import { addEdges, darkTheme, fixtureHost, full, icon, lightTheme, managed, multiHostFixture, projects, workspaces } from "./fixture";
 import { Scene, type Camera, type WebGLRenderer, type Mesh, type ShaderMaterial } from "three";
-import { DEFAULT_APPEARANCE, DEFAULT_VISIBILITY, type OverviewAppearance, type OverviewVisibility } from "../shared/settings";
+import { DEFAULT_APPEARANCE, type OverviewAppearance } from "../shared/settings";
 import { appearancePolicy } from "../client/appearance-policy";
 import { ProceduralAmbientGrid } from "../client/scene/ambient";
 import { EnergyStreams } from "../client/scene/streams";
@@ -139,11 +139,7 @@ const shaderObserver = () => { observedShaderErrors++; };
 let presentation = initialPresentation();
 let currentTheme = lightTheme;
 let appearance: OverviewAppearance = { ...DEFAULT_APPEARANCE };
-// Existing renderer assertions cover Classic explicitly; new mode cases opt in.
-let visibility: OverviewVisibility = { ...DEFAULT_VISIBILITY, mode: "classic" };
-const state = { focused: null as OverviewScope, selected: null as string | null,
-  inspectedGroup: null as { groupId: string; memberIds: readonly string[] } | null,
-  errors: [] as string[], stage: "empty" };
+const state = { focused: null as OverviewScope, selected: null as string | null, errors: [] as string[], stage: "empty" };
 let current: OverviewModel = { ...full, projects: [], workspaces: [], nodes: [], edges: [], hosts: [{ ...fixtureHost, readiness: { projects: false, workspaces: false, agents: false } }] };
 const action = (value: PresentationAction) => {
   presentation = reducePresentation(presentation, value);
@@ -151,13 +147,12 @@ const action = (value: PresentationAction) => {
   state.selected = presentation.selectedId;
 };
 const deriveView = createProjectView();
-const renderInput = (refit = false) => ({ catalog: current, view: deriveView(current, presentation.projectFilter), visibility, refit });
+const renderInput = (refit = false) => ({ catalog: current, view: deriveView(current, presentation.projectFilter), refit });
 const create = () => createOverviewRenderer(parent, {
   input: renderInput(true), theme: currentTheme, presentation, motion: presentation.motion, appearance,
   onSelect: id => action({ type: "select", id }),
   onFocus: scope => action({ type: "focus", scope }),
   onGroupChange: (id, expanded) => action({ type: expanded ? "expand-group" : "collapse-group", id }),
-  onInspectGroup: (groupId, memberIds) => { state.inspectedGroup = { groupId, memberIds: [...memberIds] }; },
   onOpenAgent() { throw new Error("Renderer inspection must not open chat"); },
   onError: error => state.errors.push(error),
 });
@@ -226,10 +221,6 @@ function addCommunicationFixture(senderId: string, recipientId: string, kind: Ov
       events: view.model.events.map(event => event.id), suppressed: view.suppressedEvents.map(event => event.id) };
   },
   appearance(value: Partial<OverviewAppearance>) { appearance = { ...appearance, ...value }; renderer.setAppearance(appearance); },
-  visibilityPolicy(value: Partial<OverviewVisibility>) {
-    visibility = { ...visibility, ...value };
-    renderer.update(renderInput());
-  },
   spatialEvidence() { return spatialProjects; },
   geometryEvidence() {
     const groups = observedScene!.children.filter(child => child.type === "Group" && !child.userData.overviewCommunications);
@@ -308,7 +299,7 @@ function addCommunicationFixture(senderId: string, recipientId: string, kind: Ov
     const builds = telemetry.layoutBuilds, displayed = new Map(displayedProjects);
     const engine = new StableLayout(createCollapseTextMeasure());
     engine.setDepthReservation(0.1 * appearancePolicy(appearance).depthStrength);
-    const result = engine.update(deriveView(current, presentation.projectFilter).model, parent.clientWidth, parent.clientHeight, null, { visibility })
+    const result = engine.update(deriveView(current, presentation.projectFilter).model, parent.clientWidth, parent.clientHeight)
       .projects.map(project => ({ id: project.id, position: { ...project.position }, scale: project.scale, bounds: { ...project.bounds } }));
     telemetry.layoutBuilds = builds;
     displayedProjects.clear();

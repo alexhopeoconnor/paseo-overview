@@ -73,14 +73,12 @@ messages and IDs are synthetic; do not copy real chat or roster data here.
   touch target. These are rendered component checks, not physical-device results.
   Communication metadata in this component fixture is supplied explicitly; the
   native screen does not enable the browser's activity timeline subscriptions.
-- `native-compact-touch.cjs` exercises Compact inspection at 320- and 390-pixel
-  widths, plus the single-row desktop header. It checks the visual viewport and
-  clipping ancestors, rather than treating DOM presence as visibility: controls
-  must fit, the empty-search message must be readable, and Show must reveal the
-  whole selected node. A subsequent metadata update must preserve a manual pan.
-  Search, focus restoration, correct-host chat callbacks, separate expansion and
-  All mode are also checked. This runner uses an SDK Modal stand-in; actual host
-  modal and OverviewScreen selection behaviour require the exact-package checks.
+- `native-compact-touch.cjs` checks the direct inactive-group interaction at
+  320- and 390-pixel widths and the desktop header. Touch and keyboard activation
+  must focus the owning workspace and expand its real members without selecting
+  a synthetic agent or opening a group dialog. It also checks touch targets and
+  that a metadata update preserves a manual pan. This uses React Native Web and
+  an SDK UI stand-in; it is not a physical-phone test.
 - `native-interaction.cjs` runs the same native components without a DOM or
   Three.js. Native primitives and animation scheduling are mocked so phase
   continuity, obsolete callbacks, visibility, AppState, reduced motion and
@@ -119,8 +117,8 @@ messages and IDs are synthetic; do not copy real chat or roster data here.
   the host API. Recovery failure labels are covered
   with controlled observation/component fixtures; this runner does not introduce
   another host archive-failure implementation or claim to retest its internals.
-  Reload checks verify that the session visibility override resets to the saved
-  default before explicitly restoring Classic for the legacy inventory checks.
+  A legacy visibility document is seeded in the disposable home and must remain
+  untouched and ignored across install, graph use and predecessor restoration.
   The required long-response preview waits for the current timeline subscription
   acknowledgement and requires a visible, hit-testable bounded bubble. Earlier
   preview misses remain evidence; this readiness condition is not a product fix.
@@ -378,13 +376,15 @@ Firefox performance. Keep affected-Firefox acceptance and the transient green
 background explicitly pending when they have not been observed. Bind final
 evidence to the signed source, prepared plugin payload and exact host package.
 
-### Compact visibility comparison
+### Fixed collapse policy profiling
 
 Use the same revision of the three `compact-profile-*` files for the baseline
 and candidate. Build each pair of bundles from the corresponding verified
 artifact's `payload/`. Use the original `test/fixtures/delegation-routing.json`
 from the signed source. It contains the 210-node managed and 258-node full
-catalogues. The runner checks its checksum.
+catalogues. The runner checks its checksum. The current adapter only supports
+the fixed policy; reproduce the historical mode comparison using its retained
+historical adapter and bundles, not this version.
 
 ```sh
 node acceptance/compact-profile-build.cjs \
@@ -405,16 +405,16 @@ OVERVIEW_PROFILE_FIXTURE="$FIXTURE" \
 OVERVIEW_PROFILE_BROWSER="$BROWSER" \
 OVERVIEW_PROFILE_BROWSER_SHA256="$BROWSER_SHA" \
 OVERVIEW_PROFILE_OUTPUT="$NEW_RESULT_DIR" \
-OVERVIEW_PROFILE_MODE=compact OVERVIEW_PROFILE_KIND=timing \
+OVERVIEW_PROFILE_MODE=fixed OVERVIEW_PROFILE_KIND=timing \
 OVERVIEW_PROFILE_WARMUPS=1 OVERVIEW_PROFILE_REPETITIONS=3 \
 node acceptance/compact-profile-run.cjs
 ```
 
-Run the original release in Classic. For planner counts, select
+For planner counts, select
 `diagnostic.js`, its hash and `OVERVIEW_PROFILE_KIND=diagnostic` in a separate
 invocation. Record the actual target IDs, catalogue size, displayed agents
 and groups, synchronous duration and time through two frames. A routine event
-on an already folded member in default Compact must preserve the group and
+on an already folded member must preserve the group and
 execute zero layout and delegation-planning calls. Measure metadata updates,
 urgent regrouping and explicit expansion separately. Three timing samples
 support a small matched comparison and do not characterize tail latency under
@@ -423,6 +423,8 @@ browser device.
 
 ### Reference measurements
 
+The following historical comparison measured a rejected implementation; it is
+not a measurement of the current fixed policy or a claim of user-visible gain.
 The 4 December 2026 comparison used the 0.11.4 Classic renderer at
 `dc6a7752` and the pre-sign 0.12.0 Compact renderer. Both used the same
 sanitized capture, adapter and 141 bundled dependency files. Timing runs used
@@ -478,3 +480,44 @@ in the affected Firefox but a slow initial render. That qualitative report does
 not establish per-scenario timings, actual hidden/minimised return behaviour or
 resolution of the transient green background. The routing reduction is accepted;
 the remaining responsiveness work is still open.
+
+### Matched Firefox fixture comparison
+
+`firefox-profile-run.py` runs a timing or separately instrumented diagnostic
+bundle in a task-owned, headed Firefox profile against the captured fixture.
+`compact-profile-build.cjs --source-kind=snapshot` records a snapshot digest
+without labeling that snapshot as a managed artifact. Use the same builder,
+entry, dependencies, fixture, Firefox binary, driver, viewport and settings for
+the fixed-policy baseline and candidate. Record source hashes before and after
+each run. Never point this runner at a live Paseo page or a user profile.
+
+The runner records stage, unchanged publication, ordinary visible and grouped
+events, metadata, urgent reveal, one real pointer expansion, collapse, filter
+and resize. Diagnostic runs count layout and delegation planning separately;
+`--depth off --require-no-depth-plan` makes unexpected candidate planning fail.
+Firefox long-task entries are recorded only if the browser supports them; frame
+gaps are observations, not proof of the responsible main-thread task. Expansion
+timings include the driver round trip. Two frames with rendered fixture nodes
+provide a bounded fixture observation, not full-app time to interactivity.
+
+Run each timing and diagnostic sample serially with an isolated output directory
+and explicit bundle, fixture, driver and Firefox paths:
+
+```bash
+python3 acceptance/firefox-profile-run.py \
+  --bundle "$profile_bundle" --bundle-sha "$profile_bundle_sha" \
+  --source "$profile_source" --source-id "$snapshot_sha" --fixture "$profile_fixture" \
+  --driver "$firefox_driver" --firefox "$firefox_binary" \
+  --output "$profile_output" --kind timing --depth balanced
+```
+
+Use the diagnostic bundle with `--kind diagnostic`; use separate baseline and
+candidate directories for both balanced and off depth. Compare each matched
+pair with `firefox-profile-compare.py --baseline ... --candidate ...
+--baseline-manifest ... --candidate-manifest ...` and, when available, both
+`--baseline-diagnostic` and `--candidate-diagnostic`. Obtain each snapshot
+identity with `python3 acceptance/snapshot-digest.py /absolute/snapshot/path`.
+The comparator rejects different fixture or browser identities, settings,
+viewport, event targets, node membership and layout geometry. It reports raw
+samples and medians without asserting a performance threshold. Browser-reported
+WebGL identities may be masked and do not by themselves prove GPU use.

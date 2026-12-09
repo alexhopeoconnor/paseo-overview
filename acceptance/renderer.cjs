@@ -191,7 +191,7 @@ async function capturedReplay(browser, fixturePath, errors) {
 
 (async () => {
   await fs.mkdir(output, { recursive: true });
-  await build({ entryPoints: ['/plugin/acceptance/renderer-entry.ts'], bundle: true, format: 'iife', platform: 'browser', target: 'es2020', outfile: `${output}/renderer.js` });
+  await build({ entryPoints: ['/plugin/acceptance/renderer-entry.ts'], nodePaths: ['/fork/node_modules'], bundle: true, format: 'iife', platform: 'browser', target: 'es2020', outfile: `${output}/renderer.js` });
   const browser = await chromium.launch({ headless: true, args: ['--no-sandbox', '--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
   const errors = [];
   let page;
@@ -204,7 +204,7 @@ async function capturedReplay(browser, fixturePath, errors) {
       await page.evaluate(name => window.overviewTest[name](), stage);
       await page.waitForTimeout(150);
     }
-    await waitForSettledGeometry(page, 'initial Classic before pause');
+    await waitForSettledGeometry(page, 'initial graph before pause');
     await page.evaluate(() => window.overviewTest.motion(false));
     await settle(page);
     assert.equal(await page.locator('canvas').count(), 1);
@@ -212,39 +212,38 @@ async function capturedReplay(browser, fixturePath, errors) {
     assert.equal(full.filter(item => item.kind === 'project').length, 7);
     assert.equal(full.filter(item => item.kind === 'workspace').length, 14);
     checkRepresentation(full);
-    // This fixture starts explicitly in Classic; inspect Compact separately
-    // without converting the synthetic group into an agent selection.
-    await page.evaluate(() => window.overviewTest.visibilityPolicy({ mode: 'compact' }));
-    await settle(page);
-    const compactGroup = page.locator('[data-overview-kind="completed-group"]').first();
-    assert.ok(await compactGroup.count(), 'Compact exposes a collapsed group');
-    const compactId = await compactGroup.getAttribute('data-overview-id');
-    const compactMembers = JSON.parse(await compactGroup.getAttribute('data-overview-members'));
-    await compactGroup.focus();
-    await page.keyboard.press('Enter');
-    await settle(page);
-    const inspected = await page.evaluate(() => window.overviewTest.state.inspectedGroup);
-    assert.equal(inspected.groupId, compactId);
-    assert.deepEqual(inspected.memberIds, compactMembers);
-    assert.equal(await page.evaluate(() => window.overviewTest.state.selected), null, 'Inspect does not select a synthetic group');
-    assert.equal(await node(page, compactId).count(), 1, 'Inspect does not expand the branch');
-    await page.evaluate(() => window.overviewTest.visibilityPolicy({ mode: 'all' }));
-    await settle(page);
-    assert.equal(await page.locator('[data-overview-kind="completed-group"]').count(), 0, 'All renders without groups');
-    await page.evaluate(() => window.overviewTest.visibilityPolicy({ mode: 'classic' }));
-    await settle(page);
-    assert.deepEqual((await inspect(page)).map(item => item.id).sort(), full.map(item => item.id).sort(), 'Classic restores the original representation');
-    sameGeometry(full, await inspect(page)); // Mode cycling must preserve the pre-focus Classic reference.
     assert.equal(full.find(item => item.id === 'a0-0').role, 'agent');
     assert.equal(full.find(item => item.id === 'a0-3').role, 'subagent', 'Managed subordinate uses child styling');
     assert.equal(full.find(item => item.id === 'a8-0').role, 'agent', 'Remote delegation retains workspace ownership');
     assert.ok(full.filter(item => ['agent', 'provider-subagent'].includes(item.kind)).every(item => item.avatar.length > 0));
     await page.screenshot({ path: `${output}/desktop-full.png` });
 
-    const group = full.find(item => item.kind === 'completed-group');
+    const group = full.find(item => item.kind === 'completed-group' && item.members.includes('n9'));
+    assert.ok(full.some(item => item.kind === 'agent' && item.id === 'a2-0'),
+      'A workspace-level singleton remains individually visible');
+    assert.ok(full.some(item => item.id === 'n6'), 'An error-attention member is not collapsed');
     const background = full.filter(item => item.kind === 'project' && item.id !== 'p0');
     const backgroundGeometry = current => current.filter(item => background.some(root => root.id === item.id));
     assert.ok(group && group.members.length > 1);
+    assert.match(await node(page, group.id).getAttribute('aria-label'), /1 unread/i,
+      'A grouped unread completion remains readable before expansion');
+    assert.equal(await node(page, 'n9').count(), 0, 'The ordinary unread completion remains grouped');
+    const groupWorkspace = await node(page, group.id).getAttribute('data-overview-workspace');
+    assert.ok(groupWorkspace, 'Inactive group retains its owning workspace identity');
+    await node(page, group.id).focus();
+    await page.keyboard.press('Enter');
+    await settle(page);
+    assert.deepEqual(await page.evaluate(() => window.overviewTest.state.focused), { kind: 'workspace', id: groupWorkspace }, 'Keyboard group activation focuses its workspace');
+    assert.equal(await page.evaluate(() => window.overviewTest.state.selected), null, 'A synthetic group is never selected as an agent');
+    assert.equal(await page.getByTestId('overview-group-list').count(), 0, 'Group activation opens no inspection dialog');
+    for (const id of group.members) assert.equal(await node(page, id).count(), 1, 'Direct activation expands each original member');
+    assert.match(await node(page, 'n9').getAttribute('aria-label'), /unread result/i,
+      'The expanded real member retains its unread status');
+    await page.locator(`[data-overview-collapse="${group.id}"]`).click();
+    await page.evaluate(() => window.overviewTest.focus(null));
+    await settle(page);
+    assert.equal(await node(page, group.id).count(), 1, 'Collapse restores the same group identity');
+    sameGeometry(full, await inspect(page));
     await node(page, 'p0').click();
     await settle(page);
     assert.deepEqual(await page.evaluate(() => window.overviewTest.state.focused), { kind: 'project', id: 'p0' });
@@ -661,8 +660,6 @@ async function capturedReplay(browser, fixturePath, errors) {
     await page.screenshot({ path: `${output}/desktop-filtered.png` });
     await node(page, 'p0').click();
     await settle(page);
-    await page.evaluate(() => window.overviewTest.visibilityPolicy({ mode: 'compact' }));
-    await settle(page);
     await page.evaluate(() => window.overviewTest.filter(['p6']));
     await settle(page);
     assert.equal(await page.evaluate(() => window.overviewTest.state.focused), null);
@@ -687,7 +684,7 @@ async function capturedReplay(browser, fixturePath, errors) {
     const emptyView = await page.evaluate(() => window.overviewTest.filterEvidence());
     assert.equal(emptyView.geometry.length, 0); assert.equal(emptyView.clouds.length, 0);
     assert.equal(emptyView.catalog.length, 7);
-    await page.evaluate(() => { window.overviewTest.filter(null); window.overviewTest.motion(false); window.overviewTest.visibilityPolicy({ mode: 'classic' }); });
+    await page.evaluate(() => { window.overviewTest.filter(null); window.overviewTest.motion(false); });
     await settle(page);
     await page.evaluate(() => window.overviewTest.installShaderObserver());
     assert.equal(await page.evaluate(() => window.overviewTest.injectAmbientShaderFailure()), true, 'Acceptance can inject an ambient-only shader failure');

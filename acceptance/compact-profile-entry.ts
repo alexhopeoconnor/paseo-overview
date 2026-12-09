@@ -17,18 +17,18 @@ if (__OVERVIEW_DIAGNOSTIC__) {
   };
 }
 
-const mode = new URLSearchParams(location.search).get("mode") ?? "classic";
-if (!["classic", "compact", "all"].includes(mode)) throw new Error(`Unknown visibility mode ${mode}`);
-const visibility = { mode, groupWorkspaceAgents: true, subagentUnread: "group", mainAgentUnread: "visible", routineActivity: "group" };
-const appearance = { theme: "paseo", background: "off", depth: "balanced", response: "balanced", backgroundSpeed: "normal" };
+const mode = "fixed";
+const depth = new URLSearchParams(location.search).get("depth") ?? "balanced";
+if (depth !== "balanced" && depth !== "off") throw new Error(`Unsupported fixture depth ${depth}`);
+const appearance = { theme: "paseo", background: "off", depth, response: "balanced", backgroundSpeed: "normal" };
 const theme = { background: "#f7f8fb", surface: "#ffffff", foreground: "#18223b", muted: "#758096", border: "#d2d9e5", accent: "#566bd8", working: "#1c9b75", waiting: "#bc7a2d", error: "#c34d60" };
 let presentation: any = initialPresentation();
-presentation = { ...presentation, motion: false, visibilityMode: mode };
+presentation = { ...presentation, motion: false };
 let current: any = { revision: 0, hosts: [], projects: [], workspaces: [], nodes: [], edges: [], events: [] };
 let sequence = 0;
 const errors: string[] = [];
 const derive = createProjectView();
-const input = (refit = false) => ({ catalog: current, view: derive(current, null), visibility, refit });
+const input = (refit = false) => ({ catalog: current, view: derive(current, presentation.projectFilter), refit });
 const parent = document.getElementById("graph")!;
 let renderer: any;
 renderer = createOverviewRenderer(parent, {
@@ -39,7 +39,7 @@ renderer = createOverviewRenderer(parent, {
     presentation = reducePresentation(presentation, { type: expanded ? "expand-group" : "collapse-group", id });
     renderer.setGroups(presentation.groups);
   },
-  onInspectGroup: () => {}, onOpenAgent: () => { throw new Error("Performance fixture cannot open chat"); },
+  onOpenAgent: () => { throw new Error("Performance fixture cannot open chat"); },
   onError: error => errors.push(String(error)),
 } as any);
 
@@ -80,7 +80,10 @@ function groupCandidates() {
   return [...document.querySelectorAll<HTMLElement>("[data-overview-members]")].flatMap(element => {
     try {
       const id = element.dataset.overviewId, members = JSON.parse(element.dataset.overviewMembers || "[]") as string[];
-      return id && members.length > 1 ? [{ id, members, visibleMembers: members.filter(displayed) }] : [];
+      const rect = element.getBoundingClientRect(), x = rect.x + rect.width / 2, y = rect.y + rect.height / 2;
+      const hit = x >= 0 && x < innerWidth && y >= 0 && y < innerHeight ? document.elementFromPoint(x, y) : null;
+      return id && members.length > 1 ? [{ id, members, visibleMembers: members.filter(displayed),
+        workspaceId: element.dataset.overviewWorkspace ?? null, clickable: !!hit && (hit === element || element.contains(hit)) }] : [];
     } catch { return []; }
   });
 }
@@ -104,6 +107,12 @@ function eventFor(id: string, kind: "tool" | "attention") {
   groupCandidates,
   memberVisibility(members: readonly string[]) { return members.filter(displayed); },
   eventFor,
+  unchanged() { renderer.update(input()); },
+  filter(projectIds: readonly string[] | null) {
+    const previous = presentation.projectFilter;
+    presentation = reducePresentation(presentation, { type: "set-project-filter", projectIds });
+    renderer.update(input(previous !== presentation.projectFilter));
+  },
   metadata(id: string) {
     if (!current.nodes.some((node: any) => node.id === id)) throw new Error(`Missing fixture target ${id}`);
     current = { ...current, revision: ++sequence, nodes: current.nodes.map((node: any) => node.id === id
@@ -116,6 +125,26 @@ function eventFor(id: string, kind: "tool" | "attention") {
   },
   resetCounters() { counters.layout = 0; counters.delegation = 0; },
   displayed,
+  parity() {
+    // Only synthetic fixture IDs and rendered geometry leave this isolated page.
+    // Compare the same fixed-collapse graph before comparing timings; counts
+    // alone cannot detect a different set of members or a shifted layout.
+    const nodes = [...document.querySelectorAll<HTMLElement>("[data-overview-id]")].map(element => {
+      const bounds = element.getBoundingClientRect();
+      let members: string[] = [];
+      try { members = JSON.parse(element.dataset.overviewMembers || "[]"); } catch { /* no group */ }
+      return { id: element.dataset.overviewId, kind: element.dataset.overviewKind,
+        members: [...members].sort(), x: Math.round(bounds.x * 100) / 100,
+        y: Math.round(bounds.y * 100) / 100, width: Math.round(bounds.width * 100) / 100,
+        height: Math.round(bounds.height * 100) / 100 };
+    }).sort((a, b) => String(a.id).localeCompare(String(b.id)));
+    return { nodes, scope: presentation.scope, selected: presentation.selectedId,
+      events: current.events.map((item: any) => ({ id: item.id, hostId: item.hostId, nodeId: item.nodeId, kind: item.kind })),
+      projects: current.projects.map((item: any) => item.id).sort(),
+      workspaces: current.workspaces.map((item: any) => item.id).sort(),
+      sourceNodes: current.nodes.map((item: any) => item.id).sort(),
+      edges: current.edges.map((item: any) => item.id).sort() };
+  },
   evidence() {
     const elements = [...document.querySelectorAll<HTMLElement>("[data-overview-id]")];
     const groups = [...document.querySelectorAll<HTMLElement>("[data-overview-members]")];

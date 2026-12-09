@@ -55,10 +55,6 @@ async function checkRollbackCoexistence({ client, page, state, payload, baseline
   assert.equal(appearance.status, "ready");
   const savedAppearance = await write("appearance", appearance.revision, { ...appearance.values, theme: "dark", background: "static" });
   assert.equal(savedAppearance.status, "saved");
-  const visibility = await read("visibility");
-  assert.equal(visibility.status, "ready");
-  const savedVisibility = await write("visibility", visibility.revision, { ...visibility.values, mode: "all", groupWorkspaceAgents: false });
-  assert.equal(savedVisibility.status, "saved");
   const appearanceFile = path.join(state, "plugin-settings", "overview", "appearance.json");
   const visibilityFile = path.join(state, "plugin-settings", "overview", "visibility.json");
   const beforeAppearance = fs.readFileSync(appearanceFile);
@@ -86,40 +82,15 @@ async function checkRollbackCoexistence({ client, page, state, payload, baseline
   await select(payload);
   assert.deepEqual(fs.readFileSync(appearanceFile), beforeAppearance, "Candidate reselection preserves appearance bytes");
   assert.deepEqual(fs.readFileSync(visibilityFile), beforeVisibility, "Candidate reselection preserves visibility bytes");
-  assert.deepEqual((await read("visibility")).values, savedVisibility.values, "Candidate reads the saved visibility after rollback");
   assert.deepEqual((await read("appearance")).values, savedAppearance.values);
   await page.reload();
   await page.getByRole("button", { name: "Overview", exact: true }).click();
   const candidateScreen = page.locator('[data-testid="overview-screen"]:visible');
   await waitFor(async () => await candidateScreen.count() === 1, "one visible candidate Overview surface");
-  await waitFor(async () => await candidateScreen.getByTestId("overview-visibility").count() === 1, "Candidate visibility control after reselection");
-  await candidateScreen.getByTestId("overview-visibility").click();
-  await candidateScreen.getByTestId("overview-visibility-use-saved").click();
-  await candidateScreen.getByTestId("overview-visibility").click();
-  assert.match(await candidateScreen.getByTestId("overview-visibility-use-saved").innerText(), /all/i, "Saved mode survives prior-plugin selection");
+  await candidateScreen.getByTestId("overview-canvas-host").locator("canvas").waitFor({ state: "visible" });
+  assert.equal(await candidateScreen.getByTestId("overview-visibility").count(), 0, "Candidate does not expose the removed visibility control");
   await page.screenshot({ path: path.join(output, "rollback-candidate.png") });
-  await candidateScreen.getByTestId("overview-visibility-settings-link").click();
-  await page.getByTestId("overview-visibility-settings").waitFor({ state: "visible" });
-  await page.getByTestId("overview-visibility-mode").waitFor({ state: "visible" });
-  for (const id of ["overview-visibility-workspace", "overview-visibility-subagent-unread", "overview-visibility-main-unread", "overview-visibility-routine", "overview-visibility-reset"]) {
-    await page.getByTestId(id).waitFor({ state: "visible" });
-  }
-  await page.screenshot({ path: path.join(output, "visibility-settings.png") });
-  // Corrupt only this disposable daemon's file to simulate an already-invalid
-  // document; normal settings writes above use the supported revision API.
-  const invalidFixture = Buffer.from('{ "version": 1, "values": { "mode": "not-a-mode" } }\n');
-  fs.writeFileSync(visibilityFile, invalidFixture);
-  assert.equal((await read("visibility")).status, "invalid");
-  await page.reload();
-  await page.getByTestId("overview-visibility-invalid").waitFor({ state: "visible" });
-  assert.deepEqual(fs.readFileSync(visibilityFile), invalidFixture, "Invalid document remains untouched before an explicit reset");
-  await page.screenshot({ path: path.join(output, "visibility-invalid.png") });
-  await page.getByTestId("overview-visibility-invalid-reset").getByRole("button", { name: "Reset", exact: true }).click();
-  await waitFor(async () => (await read("visibility")).status === "ready", "Explicit invalid-document recovery");
-  assert.deepEqual((await read("visibility")).values, { mode: "compact", groupWorkspaceAgents: true,
-    subagentUnread: "group", mainAgentUnread: "visible", routineActivity: "group" });
-  assert.deepEqual(fs.readFileSync(appearanceFile), beforeAppearance, "Invalid visibility recovery leaves appearance unchanged");
-  return { prior, visibility: savedVisibility.values, appearance: savedAppearance.values,
+  return { prior, appearance: savedAppearance.values,
     appearanceSha256: createHash("sha256").update(beforeAppearance).digest("hex"),
     visibilitySha256: createHash("sha256").update(beforeVisibility).digest("hex") };
 }
@@ -132,10 +103,9 @@ async function assistantMessageText(message) {
   });
 }
 
-async function checkArchiveRefit({ page, client, overviewUrl, workspaceId, agents, nativeCounts, output, restoreClassicAfterReload }) {
+async function checkArchiveRefit({ page, client, overviewUrl, workspaceId, agents, nativeCounts, output }) {
   await page.goto(overviewUrl);
   await page.getByTestId("overview-screen").waitFor({ state: "visible" });
-  await restoreClassicAfterReload();
   for (let step = 0; step < 2 && await page.getByTestId("overview-back").count(); step++)
     await page.getByTestId("overview-back").click();
   await page.getByTestId("overview-project-filter").click();
@@ -291,6 +261,12 @@ async function run() {
   const output = fs.mkdtempSync("/out/run-");
   const state = path.join(output, "state");
   fs.mkdirSync(state, { mode: 0o700 });
+  // Simulate a document left by the rejected visibility feature. It must not
+  // affect grouping, be loaded as a dependency, or be silently removed.
+  const obsoleteVisibilityFile = path.join(state, "plugin-settings", "overview", "visibility.json");
+  const obsoleteVisibilityBytes = Buffer.from('{"version":1,"values":{"mode":"all"},"opaque":"keep"}\n');
+  fs.mkdirSync(path.dirname(obsoleteVisibilityFile), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(obsoleteVisibilityFile, obsoleteVisibilityBytes);
   const listen = `127.0.0.1:${await freePort()}`;
   fs.writeFileSync(path.join(state, "config.json"), JSON.stringify({
     version: 1, daemon: { listen, relay: { enabled: false }, mcp: { enabled: false, injectIntoAgents: false } },
@@ -345,12 +321,7 @@ async function run() {
     assert.equal(installed.status, "running");
     const catalog = await client.getPluginCatalog();
     assert.ok(catalog.some(plugin => plugin.id === "overview" && plugin.clientBundle));
-    const defaultVisibility = await client.invokePluginRpc("overview", "settings.visibility.read", {});
-    assert.deepEqual(defaultVisibility.values, { mode: "compact", groupWorkspaceAgents: true,
-      subagentUnread: "group", mainAgentUnread: "visible", routineActivity: "group" }, "A missing host document uses the complete Compact defaults");
-    assert.equal(defaultVisibility.status, "ready");
-    assert.equal(defaultVisibility.revision, "missing");
-    assert.equal(fs.existsSync(path.join(state, "plugin-settings", "overview", "visibility.json")), false, "Reading defaults must not write a document");
+    assert.deepEqual(fs.readFileSync(obsoleteVisibilityFile), obsoleteVisibilityBytes, "Plugin installation leaves the obsolete document untouched");
     browser = await chromium.launch({ headless: true, args: ["--no-sandbox", "--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"] });
     page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
     page.on("pageerror", error => pageErrors.push(error.message));
@@ -462,25 +433,10 @@ async function run() {
     await page.getByRole("button", { name: "Overview", exact: true }).click();
     await page.getByTestId("overview-screen").waitFor({ state: "visible" });
     await page.getByTestId("overview-canvas-host").locator("canvas").waitFor({ state: "visible" });
-    // A missing host document defaults to Compact. The existing regression
-    // fixture below exercises Classic, so select it explicitly for that run.
-    await page.getByTestId("overview-visibility").click();
-    await page.getByTestId("overview-visibility-panel").waitFor({ state: "visible" });
-    assert.equal(await page.getByTestId("overview-visibility-use-saved").getAttribute("aria-checked"), "true", "Fresh session uses saved visibility defaults");
-    assert.match(await page.getByTestId("overview-visibility-use-saved").innerText(), /compact/i, "Missing document defaults to Compact");
-    await page.getByTestId("overview-visibility-classic").click();
+    assert.equal(await page.getByTestId("overview-visibility").count(), 0, "Removed visibility control is absent");
     for (const control of ["overview-host-filter", "overview-project-filter", "overview-motion", "overview-appearance", "overview-fullscreen"]) {
       assert.ok(await page.getByTestId(control).locator("svg").count() > 0, `${control} renders its public host icon`);
     }
-    // Reload/remount intentionally resets a session override. Verify that behavior,
-    // then restore Classic for assertions whose baseline requires every agent visible.
-    const restoreClassicAfterReload = async () => {
-      await page.getByTestId("overview-visibility").click();
-      await page.getByTestId("overview-visibility-panel").waitFor({ state: "visible" });
-      assert.equal(await page.getByTestId("overview-visibility-use-saved").getAttribute("aria-checked"), "true", "Reload restores saved visibility instead of the Classic session override");
-      assert.match(await page.getByTestId("overview-visibility-use-saved").innerText(), /compact/i, "Saved default remains Compact after reload");
-      await page.getByTestId("overview-visibility-classic").click();
-    };
     const overviewUrl = page.url();
     await waitFor(async () => await page.locator('[data-overview-kind="project"]').count() === 0, "empty initial project graph");
     await page.screenshot({ path: path.join(output, "empty.png") });
@@ -603,8 +559,7 @@ async function run() {
     // A fresh open starts empty and receives real five-item pages plus a delayed native snapshot.
     await page.reload();
     await page.getByTestId("overview-screen").waitFor({ state: "visible" });
-    await restoreClassicAfterReload();
-    await waitFor(async () => await page.locator('[data-overview-kind="project"]').count() === 7, "all project roots after cold reload");
+      await waitFor(async () => await page.locator('[data-overview-kind="project"]').count() === 7, "all project roots after cold reload");
     await waitFor(async () => await page.locator('[data-overview-kind="workspace"]').count() === 14, "all paginated workspaces");
     await waitFor(async () => await page.locator('[data-overview-kind="agent"]').count() === 18, "all paginated managed agents");
     await waitFor(async () => await page.locator('[data-overview-kind="provider-subagent"]').count() >= 3, "delayed native branch");
@@ -650,72 +605,36 @@ async function run() {
     await page.getByText("No projects selected", { exact: true }).waitFor({ state: "visible" });
     await page.getByTestId("overview-no-projects-show-all").click();
     await waitFor(async () => await page.locator('[data-overview-kind="project"]').count() === 7, "Show all restores the catalogue");
-    const projectRoot = page.locator('[data-overview-kind="project"][aria-label^="Projects,"]');
-    await projectRoot.click();
-    await delay(500);
-    // Exercise the actual compiled Compact list separately from Classic's
-    // expand-on-click behavior below. The selected target must be a real node.
-    await page.getByTestId("overview-visibility").click();
-    await page.getByTestId("overview-visibility-compact").click();
-    const compactGroupId = await waitFor(async () => page.locator('[data-overview-kind="completed-group"]').evaluateAll(nodes =>
-      nodes.find(node => JSON.parse(node.dataset.overviewMembers || "[]").length >= 3)?.dataset.overviewId), "Compact group with at least three members");
-    const compactGroup = page.locator(`[data-overview-id=${JSON.stringify(compactGroupId)}]`);
-    await compactGroup.waitFor({ state: "visible" });
-    const compactMembers = JSON.parse(await compactGroup.getAttribute("data-overview-members"));
-    assert.ok(compactMembers.length >= 3, "Compact group contains enough real siblings to remain grouped after Show");
-    await compactGroup.focus();
-    await page.keyboard.press("Enter");
-    await page.getByTestId("overview-group-list").waitFor({ state: "visible" });
-    assert.equal(await page.getByTestId("overview-selection").count(), 0, "Group inspection does not select a synthetic agent");
-    const compactSearch = page.getByTestId("overview-group-search");
-    await compactSearch.fill("no-such-agent-in-fixture");
-    await page.getByTestId("overview-group-empty").waitFor({ state: "visible" });
-    await compactSearch.fill("");
-    await page.getByTestId("overview-group-close").click();
-    await waitFor(() => page.evaluate(id => document.activeElement?.getAttribute("data-overview-id") === id, compactGroupId), "Keyboard focus returns to the inspected group");
-    await page.keyboard.press("Enter");
-    await page.getByTestId("overview-group-list").waitFor({ state: "visible" });
-    const compactMember = compactMembers[0];
-    await page.getByTestId(`overview-group-show:${compactMember}`).click();
-    await page.getByTestId("overview-selection").waitFor({ state: "visible" });
-    await waitFor(async () => await page.locator(`[data-overview-id=${JSON.stringify(compactMember)}]`).count() === 1, "Show reveals the chosen real member");
-    const stillRepresented = await page.locator('[data-overview-kind="completed-group"]').evaluateAll(nodes => nodes.flatMap(node => JSON.parse(node.dataset.overviewMembers || "[]")));
-    assert.ok(compactMembers.slice(1).some(id => stillRepresented.includes(id)), "Show leaves siblings represented as a group");
-    await page.getByTestId("overview-details-close").click();
-    const siblingGroupId = await page.locator('[data-overview-kind="completed-group"]').evaluateAll((nodes, sibling) =>
-      nodes.find(node => JSON.parse(node.dataset.overviewMembers || "[]").includes(sibling))?.dataset.overviewId, compactMembers.find(id => stillRepresented.includes(id)));
-    assert.ok(siblingGroupId, "A remaining sibling has a current group");
-    const siblingGroup = page.locator(`[data-overview-id=${JSON.stringify(siblingGroupId)}]`);
-    const siblingMembers = JSON.parse(await siblingGroup.getAttribute("data-overview-members"));
-    await siblingGroup.click();
-    await page.getByTestId("overview-group-list").waitFor({ state: "visible" });
-    await page.getByTestId("overview-group-expand").click();
-    await waitFor(async () => {
-      const visible = new Set(await page.locator('[data-overview-id]').evaluateAll(nodes => nodes.map(node => node.dataset.overviewId)));
-      return siblingMembers.every(id => visible.has(id));
-    }, "Expand branch reveals the remaining real siblings");
-    await page.getByTestId("overview-visibility").click();
-    await page.getByTestId("overview-visibility-all").click();
-    await waitFor(async () => await page.locator('[data-overview-kind="completed-group"]').count() === 0, "All bypasses grouping");
-    await page.getByTestId("overview-visibility").click();
-    await page.getByTestId("overview-visibility-use-saved").click();
-    await page.getByTestId("overview-visibility").click();
-    assert.equal(await page.getByTestId("overview-visibility-use-saved").getAttribute("aria-checked"), "true", "Use saved clears the session override");
-    await page.getByTestId("overview-visibility-reset-expansions").click();
-    await page.getByTestId("overview-visibility").click();
-    await page.getByTestId("overview-visibility-classic").click();
-    await waitFor(async () => await page.locator('[data-overview-kind="completed-group"]').count() > 0, "Classic restores collapsed groups");
-    const groupsBeforeFocus = await page.locator('[data-overview-kind="completed-group"]').count();
-    assert.ok(groupsBeforeFocus > 0, "Focus preserves explicit inactive groups");
+    // One real group click from the unscoped graph must both focus the owning
+    // workspace and expand its actual members. The old Visibility document
+    // seeded in this same home must not change that fixed collapse policy.
     const denseGroup = geometry.nodes.find(node => node.kind === "completed-group" && node.members.length === 36);
     assert.ok(denseGroup, "The actual-density 36-inactive branch starts collapsed");
     const inactive = page.locator(`[data-overview-id="${denseGroup.id}"]`);
     const members = JSON.parse(await inactive.getAttribute("data-overview-members"));
     await inactive.click();
+    await waitFor(async () => await page.getByTestId("overview-back").count() === 1 &&
+      await page.getByTestId("overview-back").getAttribute("aria-label") === "Back to project", "group activation focuses its workspace");
     const allExpanded = async () => {
       const visible = new Set(await page.locator('[data-overview-id]').evaluateAll(nodes => nodes.map(node => node.dataset.overviewId)));
       return members.every(id => visible.has(id));
     };
+    await waitFor(allExpanded, "one group activation expands all 36 members");
+    assert.equal(await page.getByTestId("overview-group-list").count(), 0, "Group activation opens no inspection dialog");
+    assert.equal(await page.getByTestId("overview-selection").count(), 0, "Group activation does not select a synthetic agent");
+    await page.locator(`[data-overview-collapse="${denseGroup.id}"]`).click();
+    await waitFor(async () => await inactive.count() === 1, "group restored after direct expansion");
+    await page.getByTestId("overview-back").click();
+    await waitFor(async () => await page.getByTestId("overview-back").count() === 1 &&
+      await page.getByTestId("overview-back").getAttribute("aria-label") === "All projects", "Back returns to the project scope");
+    await page.getByTestId("overview-back").click();
+    await waitFor(async () => await page.getByTestId("overview-back").count() === 0, "return to unscoped graph");
+    const projectRoot = page.locator('[data-overview-kind="project"][aria-label^="Projects,"]');
+    await projectRoot.click();
+    await delay(500);
+    const groupsBeforeFocus = await page.locator('[data-overview-kind="completed-group"]').count();
+    assert.ok(groupsBeforeFocus > 0, "Focus preserves explicit inactive groups");
+    await inactive.click();
     assert.deepEqual(pageErrors, [], "Dense expansion must not throw a layout error");
     await waitFor(allExpanded, "all 36 inactive members expand explicitly");
     const collapse = page.locator(`[data-overview-collapse="${denseGroup.id}"]`);
@@ -884,8 +803,7 @@ async function run() {
       });
       await page.reload();
       await page.getByTestId("overview-screen").waitFor({state:"visible"});
-      await restoreClassicAfterReload();
-      await waitFor(async () => await page.locator('[data-overview-kind="agent"]').count() === 18, "Overview after default preview reset");
+          await waitFor(async () => await page.locator('[data-overview-kind="agent"]').count() === 18, "Overview after default preview reset");
       assert.equal(await page.evaluate(() => {
         const raw = localStorage.getItem("@paseo:app-settings");
         return raw ? JSON.parse(raw).assistantMessagePreview : undefined;
@@ -922,8 +840,7 @@ async function run() {
         await page.reload();
         if (!enabled) {
           await page.getByTestId("overview-screen").waitFor({state:"visible"});
-          await restoreClassicAfterReload();
-        }
+                }
       };
       await previewSetting(false);
       await waitFor(async () => await page.locator('[data-overview-kind="agent"]').count() === 18, "Overview after isolated chat setting change");
@@ -980,37 +897,37 @@ async function run() {
     // assertions: opening a real chat may itself load its provider session.
     await page.goto(overviewUrl);
     await page.getByTestId("overview-screen").waitFor({ state: "visible" });
-    await page.getByTestId("overview-visibility").click();
-    await page.getByTestId("overview-visibility-compact").click();
-    await waitFor(async () => await page.locator('[data-overview-kind="completed-group"]').count() > 0, "Compact group for chat navigation");
+    await waitFor(async () => await page.locator('[data-overview-kind="completed-group"]').count() > 0, "inactive group for real chat navigation");
     const chatGroup = page.locator('[data-overview-kind="completed-group"]').first();
     const chatMembers = JSON.parse(await chatGroup.getAttribute("data-overview-members"));
     const chatMember = chatMembers.find(id => {
       const parts = id.split(":").map(decodeURIComponent);
       return parts[0] === approvalServerId && agents.some(agent => agent.id === parts[2]);
     });
-    assert.ok(chatMember, "Compact group contains a real agent or native member's parent");
+    assert.ok(chatMember, "Inactive group contains a real agent or native member's parent");
     const chatAgent = agents.find(agent => agent.id === decodeURIComponent(chatMember.split(":")[2]));
-    assert.ok(chatAgent.workspaceId, "Compact chat target has a real workspace");
+    assert.ok(chatAgent.workspaceId, "Chat target has a real workspace");
     await chatGroup.click();
-    await page.getByTestId(`overview-group-chat:${chatMember}`).click();
+    const chatNode = page.locator(`[data-overview-id=${JSON.stringify(chatMember)}]`);
+    await chatNode.waitFor({ state: "visible" });
+    await chatNode.click();
+    await page.getByTestId("overview-open-chat").click();
     await page.waitForURL(url => url.pathname.includes(`/h/${approvalServerId}/`) && decodeURIComponent(url.pathname).includes(`/workspace/${chatAgent.workspaceId}`));
     await page.goto(overviewUrl);
     await page.getByTestId("overview-screen").waitFor({ state: "visible" });
-    await page.getByTestId("overview-visibility").click();
-    await page.getByTestId("overview-visibility-classic").click();
     const archivedParentIds = new Set(denseParents.map(agent => agent.id));
     const nativeCounts = {
       before: nativeFixtureCount,
       after: [...nativeParents].reduce((sum, [id, count]) => sum + (archivedParentIds.has(id) ? 0 : count), 0),
     };
-    const archiveRefit = await checkArchiveRefit({ page, client, overviewUrl, workspaceId: denseWorkspace.workspaceId, agents, nativeCounts, output, restoreClassicAfterReload });
-    const multipleHosts = await checkMultipleHosts({ page, cli, env, output, overviewUrl, directory: directories[0], freePort, waitFor, DaemonClient, WebSocket, runtimeVersion: status.version, expectedOfflineErrors, onRemoteShutdown, localClient: client, localAgent: agents[0], restoreClassicAfterReload });
+    const archiveRefit = await checkArchiveRefit({ page, client, overviewUrl, workspaceId: denseWorkspace.workspaceId, agents, nativeCounts, output });
+    const multipleHosts = await checkMultipleHosts({ page, cli, env, output, overviewUrl, directory: directories[0], freePort, waitFor, DaemonClient, WebSocket, runtimeVersion: status.version, expectedOfflineErrors, onRemoteShutdown, localClient: client, localAgent: agents[0] });
     fs.writeFileSync(path.join(output, "multi-host.json"), JSON.stringify(multipleHosts, null, 2));
     const rollbackDirectory = process.env.OVERVIEW_TEST_ROLLBACK_PLUGIN_DIR;
     const rollbackCoexistence = rollbackDirectory
       ? await checkRollbackCoexistence({ client, page, state, payload, baseline: rollbackDirectory, waitFor, output })
       : null;
+    assert.deepEqual(fs.readFileSync(obsoleteVisibilityFile), obsoleteVisibilityBytes, "Legacy visibility document remains untouched after graph interactions");
     assert.deepEqual(pageErrors,[]);
     assert.deepEqual(consoleErrors,[]);
     const result={ok:true,...identity,expectation,runtimeVersion:status.version,packagedGrid,multipleHosts,expectedOfflineErrors,projectCount:7,workspaceCount:14,managedCount:18,nativeFixtureCount,nativeRosterSource:"sanitised delayed transport fixture after real passive RPC",proxiedPages,binaryFrames,geometry,consoleErrors,pageErrors,overviewRequestTypes:[...new Set(overviewRequests)],checks:["two exact hosts without remote Overview installation", "host/project filters and correct-host chat", "project checkbox draft Apply/Cancel/Escape and selected-set framing", "explicit empty selection and Show all", "offline-host isolation without provider wakeups", "exact packaged daemon","compiled grid visible in both themes","compiled perspective room coverage","compiled grid pause","persisted quick theme and background modes","real plugin compiler","served browser UI","cold multi-project load","real five-item directory pagination","delayed native branch fixture","all projects including empty","project/workspace focus","selection/Escape","empty project live icon and rename without movement","dynamic project add/remove","zero provider wakeups","live activity","readable additive streaming","real element fullscreen and state preservation","fullscreen navigation exit","no Overview mutations","bounded floating details card", "synthetic visibility restore with delayed rosters", "explicit inactive groups", "36-member dense group expand/collapse/re-expand", "stable emoji roles", "unchanged graph dimensions on selection","explicit Open chat navigation","Overview remount after chat", ...(expectation.chatPreviewSettings === "required" ? ["default chat preview collapse and one-way expansion", "bounded Overview previews independent of chat preferences", "stock chat preview disable/enable and one-way expansion"] : [])]};
@@ -1018,8 +935,7 @@ async function run() {
     result.structuredCommunication = structuredCommunication;
     result.archiveRefit = archiveRefit;
     result.rollbackCoexistence = rollbackCoexistence;
-    result.checks.push("Compact group inspection, search, single-member Show and separate branch expansion", "All mode and session return to saved default");
-    if (rollbackCoexistence) result.checks.push("prior plugin selection and candidate restoration preserve visibility and appearance settings", "invalid visibility document retained until explicit UI reset");
+    if (rollbackCoexistence) result.checks.push("prior plugin selection and candidate restoration preserve appearance and the ignored legacy document");
     result.checks.push("structured communication retained after pulse expiry", "authoritative archive refits without refresh and preserves selection", "workspace Undo restores the graph");
     fs.writeFileSync(path.join(output, "results.json"), JSON.stringify(result, null, 2));
     console.log(JSON.stringify({ ok: true, output, runtimeVersion: status.version, origin: identity.origin }));

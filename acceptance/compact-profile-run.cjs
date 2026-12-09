@@ -18,7 +18,7 @@ const mode = required('OVERVIEW_PROFILE_MODE');
 const runKind = required('OVERVIEW_PROFILE_KIND');
 const warmups = Number(process.env.OVERVIEW_PROFILE_WARMUPS || 1);
 const repetitions = Number(process.env.OVERVIEW_PROFILE_REPETITIONS || 3);
-if (!['classic', 'compact', 'all'].includes(mode) || !['timing', 'diagnostic'].includes(runKind)) throw new Error('Invalid profile mode or run kind');
+if (mode !== 'fixed' || !['timing', 'diagnostic'].includes(runKind)) throw new Error('Expected fixed collapse policy and a timing or diagnostic run');
 if (!Number.isInteger(warmups) || warmups < 0 || warmups > 3 || !Number.isInteger(repetitions) || repetitions < 1 || repetitions > 10) throw new Error('Invalid sample counts');
 if (![bundle, fixture, browser, output].every(path.isAbsolute)) throw new Error('All input/output paths must be absolute');
 const hashFile = file => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
@@ -108,7 +108,7 @@ class CDP {
       await wait(700);
       const evidence = await evaluate('compactProfile.evidence()');
       if (evidence.errors.length) throw new Error(`Renderer error: ${JSON.stringify(evidence.errors)}`);
-      if (runKind === 'diagnostic' && mode === 'compact' && ['visible-event', 'collapsed-event'].includes(name) &&
+      if (runKind === 'diagnostic' && ['visible-event', 'collapsed-event'].includes(name) &&
           (evidence.counters.layout !== 0 || evidence.counters.delegation !== 0)) {
         throw new Error(`${name} caused replanning: ${JSON.stringify(evidence.counters)}`);
       }
