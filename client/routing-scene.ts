@@ -172,18 +172,21 @@ export function prepareRoutingScene(obstacles: readonly Rect[], viewport: Rect, 
   const visibilityPath = (start: Point, end: Point, useCache: boolean): Point[] | null => {
     const vertices = [start, end, ...visibleCorners()];
     const count = vertices.length;
-    // After the direct edge is rejected, a path can only reach `end` through a
-    // final clear edge from a visible corner. If no such edge exists the graph
-    // cannot reach it, so skip an exhaustive Dijkstra without changing availability.
-    // Shared moving-range scenes opt out because their endpoints are usually
-    // reachable and the O(vertices) precheck would not avoid a search.
-    if (incomingPrecheck) {
-      let incoming = false;
-      for (let index = 2; index < count; index++) {
-        if (clear(vertices[index]!, end)) { incoming = true; break; }
-      }
-      if (!incoming) return null;
-    }
+    // Directed corner-to-end tests belong to this endpoint pair. Keep their
+    // results local even when several relationships share an obstacle snapshot.
+    const endVisibility = new Int8Array(count);
+    const reachesEnd = (index: number): boolean => {
+      if (!endVisibility[index]) endVisibility[index] = clear(vertices[index]!, end) ? 1 : -1;
+      return endVisibility[index] === 1;
+    };
+    if (incomingPrecheck && !vertices.some((_, index) => index >= 2 && reachesEnd(index))) return null;
+
+    // Any visible final leg supplies an upper bound. Dijkstra still visits in
+    // (cost, original index) order, including ties. Allow for roundoff over a
+    // path of up to count edges when comparing its straight-line lower bound.
+    const remaining = vertices.map(vertex => distance(vertex, end));
+    let ceiling = Infinity;
+    const bounded = vertices.every(p => Math.abs(p.x) <= BOUNDED_PRECISION_LIMIT && Math.abs(p.y) <= BOUNDED_PRECISION_LIMIT);
     const costs = new Array<number>(count).fill(Infinity);
     const previous = new Array<number>(count).fill(-1);
     const visited = new Uint8Array(count);
@@ -192,6 +195,7 @@ export function prepareRoutingScene(obstacles: readonly Rect[], viewport: Rect, 
     const clearPair = (from: number, to: number): boolean => {
       // Corner-to-corner clearance is invariant for this scene. Cache it in
       // the exact evaluated direction; reversed endpoints can round differently.
+      if (to === 1 && from >= 2) return reachesEnd(from);
       if (!useCache || from < 2 || to < 2) return clear(vertices[from]!, vertices[to]!);
       const key = from * count + to;
       const cached = cornerVisibility.get(key);
@@ -221,12 +225,18 @@ export function prepareRoutingScene(obstacles: readonly Rect[], viewport: Rect, 
       }
       visited[current] = 1;
       const cost = costs[current]!;
+      if (cost + remaining[current]! > ceiling) continue;
       for (let next = 0; next < count; next++) {
         if (visited[next]) continue;
         if (cost >= costs[next]!) continue;
         const candidate = cost + step(current, next);
-        if (candidate < costs[next]! && clearPair(current, next)) {
+        if (!(candidate < costs[next]!) || candidate + remaining[next]! > ceiling) continue;
+        if (clearPair(current, next)) {
           costs[next] = candidate; previous[next] = current; heap.push(next, candidate);
+          const viaEnd = candidate + remaining[next]!;
+          if (bounded && viaEnd < ceiling && (next === 1 || reachesEnd(next))) {
+            ceiling = Math.min(ceiling, viaEnd + Math.max(1, viaEnd) * Number.EPSILON * count * 8);
+          }
         }
       }
     }

@@ -1,5 +1,5 @@
 import { hierarchy } from "d3-hierarchy";
-import type { OverviewModel, OverviewNode } from "../shared/model";
+import type { OverviewEdge, OverviewModel, OverviewNode } from "../shared/model";
 import type { OverviewFocus } from "../shared/renderer";
 import { unassignedScopeId } from "../shared/presentation";
 import { inactiveGroups, type CollapseOptions, type InactiveGroup } from "./collapse";
@@ -340,9 +340,27 @@ export function canvasNode(node: PositionedNode, project: ProjectLayout): Positi
     ...(node.controlBounds ? { controlBounds: transform(node.controlBounds) } : {}) };
 }
 
+/** Project and obstacle order are significant for tied corridor choices. */
+export function staticDelegations(projects: readonly ProjectLayout[], relationships: readonly OverviewEdge[],
+  memberToDisplay: ReadonlyMap<string, string>, viewport: Rect): RoutedEdge[] {
+  if (!relationships.length) return [];
+  const globalNodes = new Map(projects.flatMap(project => project.nodes.map(node => [node.id, canvasNode(node, project)] as const)));
+  const edges: RoutedEdge[] = [];
+  for (const edge of relationships) {
+    const source = globalNodes.get(memberToDisplay.get(edge.source) ?? edge.source);
+    const target = globalNodes.get(memberToDisplay.get(edge.target) ?? edge.target);
+    if (!source || !target || source.id === target.id) continue;
+    edges.push(routeDelegation({ id: edge.id, source, target, viewport,
+      obstacles: [...globalNodes.values()].filter(node => node !== source && node !== target).map(node => node.bounds) }));
+  }
+  return edges;
+}
+
 /** Cached topology has no activity/status/icon inputs; initial loading can never freeze packing. */
 export interface LayoutUpdateOptions extends CollapseOptions {
   framing?: "preserve" | "fit";
+  /** Use the scene renderer's corridor bounds and canonical obstacle order. */
+  delegationViewport?: Rect;
 }
 
 export class StableLayout {
@@ -442,20 +460,15 @@ export class StableLayout {
     // Visibility routing is deliberately excluded from the event/status update path.
     // Fixed footprints make names/icons irrelevant; topology and final transforms
     // capture every endpoint and obstacle that can change the route geometry.
+    const routeViewport = options.delegationViewport ?? viewport;
+    const routeProjects = options.delegationViewport ? [...projects].sort((a, b) => a.id.localeCompare(b.id)) : projects;
     const delegationSignature = JSON.stringify([
-      viewport,
-      projects.map(project => [project.id, project.position, project.scale, project.nodes.map(node => [node.id, node.parentId, node.position])]),
+      routeViewport,
+      routeProjects.map(project => [project.id, project.position, project.scale, project.nodes.map(node => [node.id, node.parentId, node.position])]),
       relationships.map(edge => [edge.id, memberToDisplay.get(edge.source) ?? edge.source, memberToDisplay.get(edge.target) ?? edge.target]),
     ]);
     if (this.delegationGeometry?.signature !== delegationSignature) {
-      const globalNodes = new Map(projects.flatMap(project => project.nodes.map(node => [node.id, canvasNode(node, project)] as const)));
-      const edges: RoutedEdge[] = [];
-      for (const edge of relationships) {
-        const source = globalNodes.get(memberToDisplay.get(edge.source) ?? edge.source), target = globalNodes.get(memberToDisplay.get(edge.target) ?? edge.target);
-        if (!source || !target || source.id === target.id) continue;
-        edges.push(routeDelegation({ ...edge, source, target, viewport,
-          obstacles: [...globalNodes.values()].filter(node => node.id !== source.id && node.id !== target.id).map(node => node.bounds) }));
-      }
+      const edges = staticDelegations(routeProjects, relationships, memberToDisplay, routeViewport);
       this.delegationGeometry = { signature: delegationSignature, edges };
     }
     const delegationEdges = this.delegationGeometry.edges;

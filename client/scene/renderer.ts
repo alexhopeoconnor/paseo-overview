@@ -4,6 +4,7 @@ import { hostForDisplayId, isHostAuthoritative, isHostLive } from "../../shared/
 import type { OverviewAnchor, OverviewFocus, OverviewMountOptions, OverviewRenderer } from "../../shared/renderer";
 import { ActivityTracker, aggregateOwnedActivity, heartbeatBpm, normaliseActivity, PulseLimiter } from "../activity";
 import { BubbleStore, type ActivityBubble } from "../bubbles";
+import { sameGraph, sameGraphRecord } from "../project-filter";
 import { buildOwnershipIndex } from "../normalize";
 import { StableLayout, type PositionedNode, type ProjectLayout, type SceneLayout } from "../layout";
 import { pointAlongRoute, routeDelegation, type RoutedEdge, type RouteNode } from "../routing";
@@ -20,7 +21,7 @@ import { Communications, type CommunicationInput } from "./communications";
 import type { Line2 } from "three/addons/lines/Line2.js";
 import { depthTransform, transformRouteNode, type DepthRange } from "./depth";
 import { advanceElevation, elevationTarget, scaleForElevation, type ElevationInput } from "./elevation";
-import { planDepthDelegations, updateMovingDelegation, type CachedDelegation } from "./delegation";
+import { fixedDelegations, planDepthDelegations, updateMovingDelegation, type CachedDelegation } from "./delegation";
 import { ProceduralAmbientGrid } from "./ambient";
 import { viewDepthForScale, type ProjectSpatialPresentation } from "./spatial";
 import { DEFAULT_APPEARANCE } from "../../shared/settings";
@@ -47,25 +48,6 @@ const beat = (phase: number) => Math.min(1, Math.exp(-Math.pow((phase - 0.12) / 
 const sameFocus = (a: OverviewFocus, b: OverviewFocus) => a?.kind === b?.kind && a?.id === b?.id;
 
 /** Directory models are immutable but may recreate equivalent flat records on each text delta. */
-function sameRecords(left: readonly object[], right: readonly object[]): boolean {
-  return left === right || left.length === right.length && left.every((record, index) => {
-    const next = right[index]!;
-    if (record === next) return true;
-    const a = record as Record<string, unknown>, b = next as Record<string, unknown>;
-    const keys = Object.keys(a);
-    return keys.length === Object.keys(b).length && keys.every(key => {
-      const value = a[key], other = b[key];
-      return value === other || Array.isArray(value) && Array.isArray(other)
-        && value.length === other.length && value.every((item, i) => item === other[i]);
-    });
-  });
-}
-
-function sameGraph(left: OverviewModel, right: OverviewModel): boolean {
-  return sameRecords(left.projects, right.projects) && sameRecords(left.workspaces, right.workspaces)
-    && sameRecords(left.nodes, right.nodes) && sameRecords(left.edges, right.edges);
-}
-
 function sameRect(left: Rect | undefined, right: Rect | undefined): boolean {
   return left === right || !!left && !!right && left.x === right.x && left.y === right.y &&
     left.width === right.width && left.height === right.height;
@@ -433,13 +415,16 @@ export function createOverviewRenderer(parentValue: unknown, options: OverviewMo
     for (const [id, cluster] of clusters) focusAnchors.set(id, resized ? depthTransform(cluster.layout, cluster.depth)
       : { x: cluster.group.position.x, y: cluster.group.position.y, scale: cluster.group.scale.x });
   }
+  function delegationViewport(): Rect {
+    return { x: 8, y: 8, width: width - 16, height: height - 16 };
+  }
   function rebuildLayout(): void {
     const protectedIds = new Set<string>([...held.keys(), ...[selected, hovered].filter((id): id is string => !!id)]);
     const now = Date.now();
     for (const event of model.events) if (event.timestamp >= now - 6500 && eventRevealsGroup(event)) protectedIds.add(event.nodeId);
     const requestedFit = fitRequested;
     const next = layoutEngine.update(model, width, height, focused,
-      { groups: groupPreferences, protectedIds, framing: requestedFit ? "fit" : "preserve" });
+      { groups: groupPreferences, protectedIds, delegationViewport: delegationViewport(), framing: requestedFit ? "fit" : "preserve" });
     fitRequested = false;
     const removal = pendingRemoval;
     pendingRemoval = null;
@@ -455,7 +440,7 @@ export function createOverviewRenderer(parentValue: unknown, options: OverviewMo
         });
       if (packingChanged) {
         const fitted = layoutEngine.update(model, width, height, focused,
-          { groups: groupPreferences, protectedIds, framing: "fit" });
+          { groups: groupPreferences, protectedIds, delegationViewport: delegationViewport(), framing: "fit" });
         return applyLayout(fitted);
       }
     }
@@ -514,10 +499,11 @@ export function createOverviewRenderer(parentValue: unknown, options: OverviewMo
     delegationDirty ||= routeChanged;
     delegationPlanDirty ||= routeChanged; structuralTransition ||= routeChanged;
     if (!focused && delegationPlanDirty) {
-      const plan = planDepthDelegations(layout.projects, model.edges, layout.memberToDisplay, { x: 8, y: 8, width: width - 16, height: height - 16 });
-      depthRoutes = plan.routes;
+      const plan = policy.depthStrength === 0 ? undefined :
+        planDepthDelegations(layout.projects, model.edges, layout.memberToDisplay, delegationViewport(), layout.delegationEdges);
+      depthRoutes = plan?.routes ?? fixedDelegations(layout.delegationEdges);
       for (const [id, cluster] of clusters) {
-        cluster.depthRange = plan.ranges.get(id)!;
+        cluster.depthRange = plan?.ranges.get(id) ?? { min: 1, max: 1 };
         cluster.depth = Math.max(cluster.depthRange.min, Math.min(cluster.depthRange.max, cluster.depth));
       }
       delegationPlanDirty = false;
@@ -561,7 +547,7 @@ export function createOverviewRenderer(parentValue: unknown, options: OverviewMo
       if (!source || !target || source.id === target.id) continue;
       const route = routeDelegation({ id: edge.id, source, target,
         obstacles: [...nodes.values()].filter(node => node.id !== source.id && node.id !== target.id).map(node => node.bounds),
-        viewport: { x: 8, y: 8, width: width - 16, height: height - 16 } });
+        viewport: delegationViewport() });
       if (route.points.length) routes.set(edge.id, { route });
     }
     for (const [id, cached] of routes) {
@@ -1029,7 +1015,7 @@ export function createOverviewRenderer(parentValue: unknown, options: OverviewMo
         const nextOwnership = buildOwnershipIndex(next);
         for (const node of [...next.projects, ...next.workspaces, ...next.nodes]) {
           const old = previous.get(node.id);
-          if (!old || !sameRecords([old], [node])) {
+          if (!old || !sameGraphRecord(old, node)) {
             contentDirty.add(nextOwnership.projectByNode.get(node.id) ?? unassignedScopeId(node.hostId));
             const oldProject = ownership.projectByNode.get(node.id);
             if (oldProject) contentDirty.add(oldProject);

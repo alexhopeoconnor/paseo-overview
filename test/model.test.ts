@@ -468,6 +468,21 @@ describe("project filtering", () => {
     expect(reconcilePresentation(none, model, none.projectFilter).selectedId).toBeNull();
   });
 
+  it("reuses an equivalent hydrated graph and observes changes to recovery and background work", () => {
+    const model = catalogue();
+    const value: OverviewModel = { ...model, nodes: model.nodes.map(node => ({
+      ...node, backgroundWork: { count: 0 }, archiveOperation: { state: "children_pending", canRetry: true },
+    })) };
+    const build = createProjectView();
+    const first = build(value, null);
+    const clone = structuredClone(value);
+    expect(build(clone, null).model.nodes).toBe(first.model.nodes);
+    const background = { ...clone, nodes: clone.nodes.map(node => ({ ...node, backgroundWork: { count: 2 } })) };
+    expect(build(background, null).model.nodes).not.toBe(first.model.nodes);
+    const recovered = { ...background, nodes: background.nodes.map(node => ({ ...node, archiveOperation: null })) };
+    expect(build(recovered, null).model.nodes).toBe(recovered.nodes);
+  });
+
   it("reuses filtered graph arrays and the visible identity set for event-only snapshots", () => {
     const model = catalogue(), p1 = project(one, "p1");
     const factory = createProjectView();

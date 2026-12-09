@@ -1,7 +1,7 @@
 import type { OverviewEdge } from "../../shared/model";
 import { centre, distance, inflateRect, pointInRect, segmentIntersectsRect, unionRects, type Point, type Rect } from "../geometry";
-import type { ProjectLayout } from "../layout";
-import { routeBetweenPoints, routeDelegation, type RoutedEdge, type RouteNode } from "../routing";
+import { staticDelegations, type ProjectLayout } from "../layout";
+import { routeBetweenPoints, type RoutedEdge, type RouteNode } from "../routing";
 import { prepareRoutingScene, type PreparedRoutingScene } from "../routing-scene";
 import { depthTransform, projectDepthRanges, sweptBounds, transformRouteNode, type DepthRange, type MovingRouteNode } from "./depth";
 
@@ -145,25 +145,8 @@ function projectEnvelopes(projects: readonly ProjectLayout[], nodes: ReadonlyMap
   return envelopes;
 }
 
-function baselineDelegations(projects: readonly ProjectLayout[], relationships: readonly OverviewEdge[],
-  memberToDisplay: ReadonlyMap<string, string>, viewport: Rect): Map<string, CachedDelegation> {
-  const base = new Map<string, RouteNode>();
-  for (const project of orderedProjects(projects)) {
-    const transform = depthTransform(project, 1);
-    for (const node of project.nodes) base.set(node.id, transformRouteNode(node, transform));
-  }
-  const baseline = new Map<string, CachedDelegation>();
-  const ordered = relationships.filter(relationship => relationship.kind === "delegation")
-    .sort((a, b) => a.id.localeCompare(b.id));
-  for (const relationship of ordered) {
-    const source = base.get(memberToDisplay.get(relationship.source) ?? relationship.source);
-    const target = base.get(memberToDisplay.get(relationship.target) ?? relationship.target);
-    if (!source || !target || source.id === target.id) continue;
-    const route = routeDelegation({ id: relationship.id, source, target,
-      obstacles: [...base.values()].filter(node => node.id !== source.id && node.id !== target.id).map(node => node.bounds), viewport });
-    if (route.points.length) baseline.set(route.id, { route });
-  }
-  return baseline;
+export function fixedDelegations(edges: readonly RoutedEdge[]): Map<string, CachedDelegation> {
+  return new Map(edges.filter(edge => edge.points.length).map(route => [route.id, { route }]));
 }
 
 /** Endpoints and every project whose envelope can cross the baseline corridor. */
@@ -195,10 +178,12 @@ function retainedFraction(limits: ReadonlyMap<string, DepthRange>, ranges: Reado
 
 /** A bounded, topology-only fallback preserves every previously routable relationship. */
 export function planDepthDelegations(projects: readonly ProjectLayout[], relationships: readonly OverviewEdge[],
-  memberToDisplay: ReadonlyMap<string, string>, viewport: Rect): DepthDelegations {
+  memberToDisplay: ReadonlyMap<string, string>, viewport: Rect, staticRoutes?: readonly RoutedEdge[]): DepthDelegations {
   const limits = projectDepthRanges(projects, viewport);
   const ranges = new Map([...limits].map(([id, range]) => [id, { ...range }] as const));
-  const baseline = baselineDelegations(projects, relationships, memberToDisplay, viewport);
+  // The renderer supplies the static routes from this exact layout and corridor viewport.
+  const baseline = fixedDelegations(staticRoutes ?? staticDelegations(orderedProjects(projects),
+    relationships.filter(edge => edge.kind === "delegation").sort((a, b) => a.id.localeCompare(b.id)), memberToDisplay, viewport));
   const ordered = [...baseline.values()].sort((a, b) => a.route.id.localeCompare(b.route.id));
   if (!ordered.length) return { ranges, routes: baseline, fraction: 1 };
 
@@ -208,55 +193,46 @@ export function planDepthDelegations(projects: readonly ProjectLayout[], relatio
   // Narrow only the endpoints and corridor obstructors of relationships that
   // cannot keep a cached spine. Unrelated projects retain their local growth.
   let routes = new Map<string, CachedDelegation>();
-  let affected = new Set<string>();
-  for (let step = 0; step <= RETENTION_STEPS.length; step++) {
+  let failed: CachedDelegation[] = [];
+  let changed = true;
+  const search = () => {
+    if (!changed) return;
     const nodes = routeNodes(projects, ranges);
     const obstacles = movingObstacles(nodes);
     const prepared = prepareRoutingScene(obstacles.map(item => item.rect), viewport, { incomingPrecheck: false });
     routes = new Map();
-    affected = new Set();
-    let failed = false;
+    failed = [];
     for (const candidate of ordered) {
       const cached = cachedMovingDelegation(candidate.route, nodes, viewport, obstacles, prepared);
-      if (cached) { routes.set(cached.route.id, cached); continue; }
-      failed = true;
-      for (const id of obstructingProjects(candidate.route, idealEnvelopes, projectByNode)) affected.add(id);
+      routes.set(candidate.route.id, cached ?? candidate);
+      if (!cached) failed.push(candidate);
     }
-    if (!failed) return { ranges, routes, fraction: retainedFraction(limits, ranges) };
-    if (step === RETENTION_STEPS.length) break;
-    const retention = RETENTION_STEPS[step]!;
-    for (const id of affected) {
-      const range = ranges.get(id), limit = limits.get(id);
-      if (!range || !limit) continue;
-      ranges.set(id, { min: range.min, max: Math.min(range.max, 1 + Math.max(0, limit.max - 1) * retention) });
+    changed = false;
+  };
+  const setRange = (id: string, min: number, max: number) => {
+    const previous = ranges.get(id)!;
+    if (previous.min !== min || previous.max !== max) {
+      ranges.set(id, { min, max });
+      changed = true;
     }
+  };
+  const obstructors = (candidate: CachedDelegation) => obstructingProjects(candidate.route, idealEnvelopes, projectByNode);
+  search();
+  for (const retention of RETENTION_STEPS) {
+    if (!failed.length) break;
+    for (const candidate of failed) for (const id of obstructors(candidate)) {
+      const range = ranges.get(id)!, limit = limits.get(id)!;
+      setRange(id, range.min, Math.min(range.max, 1 + Math.max(0, limit.max - 1) * retention));
+    }
+    search();
   }
 
-  // A neutral range is the truthful fallback: the static baseline spine stays
-  // fixed while every project that could enter its corridor stays fixed too.
-  const neutral = new Set(affected);
-  const neutralise = (ids: Iterable<string>): void => {
-    for (const id of ids) if (ranges.has(id)) ranges.set(id, { min: 1, max: 1 });
-  };
-  neutralise(neutral);
-  for (let pass = 0; pass <= projects.length; pass++) {
-    const nodes = routeNodes(projects, ranges);
-    const obstacles = movingObstacles(nodes);
-    const prepared = prepareRoutingScene(obstacles.map(item => item.rect), viewport, { incomingPrecheck: false });
-    routes = new Map();
-    const fallbacks: CachedDelegation[] = [];
-    for (const candidate of ordered) {
-      const cached = cachedMovingDelegation(candidate.route, nodes, viewport, obstacles, prepared);
-      if (cached) routes.set(cached.route.id, cached);
-      else { fallbacks.push(candidate); routes.set(candidate.route.id, candidate); }
-    }
-    if (!fallbacks.length) break;
-    let added = false;
-    for (const candidate of fallbacks) for (const id of obstructingProjects(candidate.route, idealEnvelopes, projectByNode)) {
-      if (!neutral.has(id)) { neutral.add(id); added = true; }
-    }
-    if (!added) break;
-    neutralise(neutral);
+  // A failed route uses its static spine only after every project that could
+  // enter its corridor has been fixed. Each repeated search fixes at least one range.
+  while (failed.length) {
+    for (const candidate of failed) for (const id of obstructors(candidate)) setRange(id, 1, 1);
+    if (!changed) break;
+    search();
   }
   return { ranges, routes, fraction: retainedFraction(limits, ranges) };
 }

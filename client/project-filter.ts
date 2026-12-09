@@ -93,21 +93,24 @@ export function projectView(catalog: OverviewModel, filter: ProjectFilter): Proj
   };
 }
 
-function sameRecords(left: readonly object[], right: readonly object[]): boolean {
-  return left === right || left.length === right.length && left.every((record, index) => {
-    const next = right[index]!;
-    if (record === next) return true;
-    const a = record as Record<string, unknown>, b = next as Record<string, unknown>;
-    const keys = Object.keys(a);
-    return keys.length === Object.keys(b).length && keys.every(key => {
-      const value = a[key], other = b[key];
-      return value === other || Array.isArray(value) && Array.isArray(other)
-        && value.length === other.length && value.every((item, i) => item === other[i]);
-    });
+/** Snapshot records contain plain data, including nested recovery and background-work state. */
+export function sameGraphRecord(left: object, right: object): boolean {
+  if (left === right) return true;
+  const a = left as Record<string, unknown>, b = right as Record<string, unknown>;
+  const keys = Object.keys(a);
+  return keys.length === Object.keys(b).length && keys.every(key => {
+    const value = a[key], other = b[key];
+    return Object.prototype.hasOwnProperty.call(b, key) && (value === other ||
+      value !== null && other !== null && typeof value === "object" && typeof other === "object" &&
+      Array.isArray(value) === Array.isArray(other) && sameGraphRecord(value, other));
   });
 }
 
-function sameGraph(left: OverviewModel, right: OverviewModel): boolean {
+function sameRecords(left: readonly object[], right: readonly object[]): boolean {
+  return left === right || left.length === right.length && left.every((record, index) => sameGraphRecord(record, right[index]!));
+}
+
+export function sameGraph(left: OverviewModel, right: OverviewModel): boolean {
   return sameRecords(left.projects, right.projects) && sameRecords(left.workspaces, right.workspaces)
     && sameRecords(left.nodes, right.nodes) && sameRecords(left.edges, right.edges);
 }

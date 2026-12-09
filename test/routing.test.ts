@@ -292,6 +292,23 @@ describe("delegation depth envelopes", () => {
     expect(plan.routes.get("delegate")!.route.kind).toBe("delegation");
   });
 
+  it("reuses only static routes from matching endpoint geometry and viewport", () => {
+    const engine = new StableLayout();
+    const wide = { x: 8, y: 8, width: 1500, height: 1148 };
+    const narrow = { x: 100, y: 80, width: 920, height: 740 };
+    let previous: ReturnType<typeof engine.update> | undefined;
+    for (const viewport of [wide, narrow, wide]) {
+      const current = engine.update(full, 1516, 1164, null, { delegationViewport: viewport });
+      const unchanged = engine.update({ ...full, events: [] }, 1516, 1164, null, { delegationViewport: { ...viewport } });
+      expect(unchanged.delegationEdges).toBe(current.delegationEdges);
+      if (previous) expect(current.delegationEdges).not.toBe(previous.delegationEdges);
+      const recomputed = planDepthDelegations(current.projects, full.edges, current.memberToDisplay, viewport);
+      const reused = planDepthDelegations(current.projects, full.edges, current.memberToDisplay, viewport, current.delegationEdges);
+      expect(reused).toEqual(recomputed);
+      previous = current;
+    }
+  });
+
   it("keeps every routable relationship inside the viewport in the seven-project fixture", () => {
     const layout = new StableLayout().update(full, 1516, 1164);
     const viewport = { x: 8, y: 8, width: 1500, height: 1148 };
