@@ -79,8 +79,9 @@ Appearance controls remain under **Settings → Plugins → Overview → Appeara
 Light trails follow fresh observed activity along ownership paths, with ancestor
 responses on arrival. Quiet heartbeats also indicate reported working state.
 Brief, nearby bubbles show bounded activity previews; long text has an ellipsis.
-Streaming text is assembled into readable sentences or chunks, updated about once
-a second, rather than displaying each token. Preview updates do not create work.
+Streaming text is assembled into readable sentences or chunks. A large first
+chunk can produce an immediate bounded excerpt, with subsequent updates paced
+about once a second. Preview updates do not create work.
 
 Unfocused projects rise proportionally with recent owned activity while quiet
 neighbours recede modestly. Centres stay fixed, geometry limits growth and

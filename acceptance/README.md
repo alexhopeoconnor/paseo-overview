@@ -483,6 +483,40 @@ the remaining responsiveness work is still open.
 
 ### Matched Firefox fixture comparison
 
+On 9 December 2026, signed UX source `72074b3` and routing source `a8927ec`
+were compared with the same fixed collapse policy and the historical 210/258-node
+fixture. Firefox 162.0 ran in Xvfb with two CPUs and 6 GiB, a 1196 × 996 viewport,
+DPR 1, motion paused and background off. Balanced-depth and depth-off runs each
+matched 42 cases for IDs, membership, scope, events and geometry within 0.5 CSS
+pixels. Timing and invocation-count runs were separate.
+
+| Operation, balanced depth | Before routing changes, ms | After routing changes, ms |
+| --- | ---: | ---: |
+| Full graph update through two frames | 1,710 | 433 |
+| Expand the same group through two frames | 403 | 240 |
+| Apply project filter through two frames | 33 | 29 |
+| Clear project filter through two frames | 1,621 | 392 |
+| Resize round trip through two frames | 3,183 | 800 |
+
+These are medians of two measured samples after warm-up. A separate single
+navigation reached the first hit-testable group in 2,444 versus 1,407 ms, with
+the same 164 rendered IDs and group. Its largest animation-frame gap fell from
+2,029 to 908 ms. A real pointer click then focused and expanded the group.
+These small samples leave live workload variation and tail latency open.
+
+Unchanged publication, ordinary visible events and ordinary collapsed-member
+events each caused zero layout and delegation replans in both versions.
+Depth Off invoked no moving-depth planner in the candidate cases. Both captured
+graph stages also retained identical delegation route geometry and depth ranges.
+All 38 measured production source inputs byte-match the signed `4663674`
+candidate. Its additional preview fix is covered by the package tests.
+
+The Long Tasks API was unavailable in this Firefox run. Frame gaps therefore
+remain the observed blocking proxy. Hardware acceleration and the real graph's
+first usable frame require PC verification. The graph-only green flash remains
+unresolved. Keep the raw timings, diagnostics, navigation result and manifests
+in private evidence with the source and artifact binding.
+
 `firefox-profile-run.py` runs a timing or separately instrumented diagnostic
 bundle in a task-owned, headed Firefox profile against the captured fixture.
 `compact-profile-build.cjs --source-kind=snapshot` records a snapshot digest

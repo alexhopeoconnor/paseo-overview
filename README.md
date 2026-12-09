@@ -95,7 +95,9 @@ An ordinary event from a folded member can be shown on the group without
 expanding it or replanning unchanged geometry. Source identity and communication
 endpoints stay with the real agents. Project filters suppress activity from
 excluded projects. Opening a large catalogue or expanding a branch still runs
-synchronous routing; this change does not establish a Firefox performance gain.
+synchronous routing. Matched Firefox fixture measurements show shorter stalls
+with the routing changes described below. Performance on the deployed graph and
+the reported graph-wide green flash still need verification on the affected PC.
 
 Fresh observed events produce bounded light trails along ownership connections.
 Their arrival highlights each ancestor once. A quiet heartbeat also indicates
@@ -106,9 +108,12 @@ of Paseo's long-response chat setting. Selection does not create activity.
 
 Assistant text fragments are joined before formatting. Bubbles prefer complete
 sentences, paragraphs or lines, with a paced word-boundary fallback for continuous
-output. They show at most 240 graphemes and update about once a second; tiny
-unfinished fragments do not replace readable text. Storage is bounded, final
-excerpts accompany turn completion, and preview publication never adds activity.
+output. They show at most 240 graphemes. A first response that already overflows
+the text buffer publishes a bounded excerpt immediately, so closely delivered
+chunks can produce a preview before the turn finishes. Further updates are
+paced about once a second, and tiny unfinished fragments keep the readable text
+in place. Storage is bounded, final excerpts accompany turn completion, and
+preview publication never adds activity.
 
 The browser graph floats in front of a procedural room with a perspective floor
 and back wall. Soft particle clouds drift behind the graphs, with their sparse
@@ -239,6 +244,20 @@ geometry are handled separately; unchanged labels, badges and ARIA text avoid
 DOM writes. A filter Apply requests one explicit fit while ordinary updates
 preserve stable placement.
 
+Static delegation routes are reused when the endpoints, obstacle geometry and
+viewport match. Automatic depth planning runs only with depth enabled and
+repeats its corridor search when the permitted movement ranges change. Route
+searches use an existing clear path to bound further work while retaining the
+original deterministic route choices. Ordinary collapsed-member events and
+equivalent nested status records preserve layout and delegation caches.
+
+The matched Firefox fixture comparison covers the same graph content and
+settings before and after these changes. Full graph updates fell from 1,710 ms
+to 433 ms through two frames, and expanding the same group fell from 403 ms to
+240 ms. These are two-run medians in a virtual display with a historical fixture.
+See the [comparison and its limits](acceptance/README.md#matched-firefox-fixture-comparison)
+for inputs, first-navigation measurements and remaining live-browser checks.
+
 Cloud state uses a compact power-of-two texture, starting at 16 project rows and
 growing only when needed, up to the existing 4,096-row limit. Filtering does not
 repeatedly allocate and dispose it. This changes storage and upload size, not
@@ -312,6 +331,8 @@ An optional managed workstation installation uses lock schema 5 and recipe 1: si
 pinned Docker inputs, normal production dependencies and exact host validation.
 Build, deploy, status and rollback use the existing `paseo-plugin.sh --plugin
 overview` workflow. The plugin has no required persisted settings or companion.
+Appearance is its only settings document. An older saved Visibility document
+is unused and remains stored without migration or deletion.
 The machine repository owns deployment locks and recovery instructions; completed
 artifacts are immutable.
 
