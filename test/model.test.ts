@@ -4,7 +4,7 @@ import { buildOwnershipIndex, displayId, normalise } from "../client/normalize";
 import { canRetainSelection, initialPresentation, reconcilePresentation, reducePresentation } from "../client/presentation";
 import { createProjectView, projectView } from "../client/project-filter";
 import { composeHostSnapshots, emptyOverviewModel, hostForDisplayId, isHostAuthoritative } from "../shared/hosts";
-import type { OverviewCommunication, OverviewEvent } from "../shared/model";
+import type { OverviewCommunication, OverviewEvent, OverviewModel } from "../shared/model";
 import type { AgentRecord, RosterState, WorkspaceRecord } from "../shared/observation";
 import type { OverviewTheme } from "../shared/renderer";
 import { getProjectIconRpc, getRosterRpc } from "../shared/rpc";
