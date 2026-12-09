@@ -9,6 +9,20 @@ export function hasError(node: OverviewNode): boolean {
   return node.state === "error" || node.attentionReason === "error";
 }
 
+export function settledNode(node: OverviewNode): boolean {
+  return node.state === "finished" || node.state === "idle" || node.state === "closed" || node.state === "canceled";
+}
+
+export function unreadFinished(node: OverviewNode): boolean {
+  return node.attention && node.attentionReason === "finished" && node.state !== "working" && !hasError(node) && !needsInput(node);
+}
+
+/** A settled completion that is legitimately routine for grouping. */
+export function routineCompletion(node: OverviewNode): boolean {
+  return unreadFinished(node) && settledNode(node) &&
+    !(node.backgroundWork && node.backgroundWork.count > 0) && !node.archiveOperation;
+}
+
 /** Archive progress is a separate process state, never a runtime status rewrite. */
 export function archiveOperationLabel(operation: OverviewArchiveOperation | null | undefined): string | undefined {
   if (!operation) return undefined;
@@ -55,6 +69,6 @@ export function statusColour(node: OverviewNode, theme: OverviewTheme): string {
   if (hasError(node)) return theme.error;
   if (needsInput(node)) return theme.waiting;
   if (node.state === "working") return theme.working;
-  if (node.attention) return theme.accent;
+  if (node.attention && !routineCompletion(node)) return theme.accent;
   return theme.muted;
 }

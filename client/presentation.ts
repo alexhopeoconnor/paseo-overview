@@ -11,7 +11,20 @@ const MAX_HOSTS = 8;
 const MAX_GROUP_PREFERENCES = 512;
 
 export function initialPresentation(): OverviewPresentation {
-  return { scope: null, selectedId: null, groups: new Map(), visibilityMode: null, motion: true, hostFilter: null, projectFilter: null };
+  return { scope: null, selectedId: null, groups: new Map(), motion: true, hostFilter: null, projectFilter: null };
+}
+
+/** The graph a real node belongs to; group clicks reveal that graph before expanding. */
+export function containingScope(node: { hostId?: string; workspaceId?: string | null; projectId?: string }, model: OverviewModel): Exclude<OverviewScope, null> {
+  if (node.workspaceId && model.workspaces.some(workspace => workspace.id === node.workspaceId)) {
+    return { kind: "workspace", id: node.workspaceId };
+  }
+  if (node.projectId) {
+    const host = node.hostId ?? hostForDisplayId(node.projectId);
+    if (host && node.projectId === unassignedScopeId(host)) return { kind: "unassigned", id: node.projectId };
+    return { kind: "project", id: node.projectId };
+  }
+  return { kind: "unassigned", id: unassignedScopeId(node.hostId ?? "") };
 }
 
 export function reducePresentation(state: OverviewPresentation, action: PresentationAction): OverviewPresentation {
@@ -21,8 +34,6 @@ export function reducePresentation(state: OverviewPresentation, action: Presenta
   }
   if (action.type === "select") return state.selectedId === action.id ? state : { ...state, selectedId: action.id };
   if (action.type === "set-motion") return state.motion === action.enabled ? state : { ...state, motion: action.enabled };
-  if (action.type === "set-visibility-mode") return state.visibilityMode === action.mode ? state : { ...state, visibilityMode: action.mode };
-  if (action.type === "reset-expansions") return state.groups.size === 0 ? state : { ...state, groups: new Map() };
   if (action.type === "set-project-filter") {
     const projectFilter = canonicalProjectFilter(action.projectIds);
     if (sameProjectFilter(state.projectFilter, projectFilter)) return state;

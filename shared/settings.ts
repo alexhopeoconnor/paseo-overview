@@ -20,23 +20,3 @@ export const overviewAppearance = defineSettings({
   version: 1,
   schema: overviewAppearanceSchema,
 });
-
-/** Host defaults for visibility. Session choices never write this document. */
-export const overviewVisibilitySchema = z.object({
-  mode: z.enum(["compact", "classic", "all"]).default("compact"),
-  groupWorkspaceAgents: z.boolean().default(true),
-  subagentUnread: z.enum(["group", "visible"]).default("group"),
-  mainAgentUnread: z.enum(["visible", "group"]).default("visible"),
-  routineActivity: z.enum(["group", "reveal"]).default("group"),
-}).strict();
-
-export type OverviewVisibility = z.output<typeof overviewVisibilitySchema>;
-export type VisibilityMode = OverviewVisibility["mode"];
-export const DEFAULT_VISIBILITY: OverviewVisibility = overviewVisibilitySchema.parse({});
-
-export const overviewVisibility = defineSettings({
-  id: "visibility",
-  scope: "host",
-  version: 1,
-  schema: overviewVisibilitySchema,
-});

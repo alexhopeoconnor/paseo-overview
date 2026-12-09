@@ -25,7 +25,7 @@ Actual workspaces, agents and available subagents branch beneath it.
 | Solid directional arrows | Recently observed agent communication, normally green, pointing from sender to recipient. Opposing messages can show arrows in both directions. |
 | Highlighted branches | The selected or hovered item's ownership path. |
 | Branch pulses and nearby bubbles | Fresh observed activity and bounded previews. |
-| **N inactive** | Settled agents represented by one graph item. In Compact, select it to inspect the members. |
+| **N inactive** | Settled subordinate agents represented by one graph item. Select it to focus the graph and expand the branch. |
 | Grid streaks and cloud impacts | Activity feeds and decorative ambient motion, separate from agent relationships. |
 
 Click a project or workspace to focus its graph. Agents use stable animal emoji
@@ -57,33 +57,24 @@ and native roster unloading do not count as archives.
 exits fullscreen first, preserving graph focus, selection and expanded groups.
 The button is available on supported browsers.
 
-### Choose which agents appear individually
+### Inactive branches
 
-**Compact** is the default. It groups settled branches under their agent,
-workspace or host's Unassigned area. An unread completion from a sub-agent can
-join a group. Its unread state is available in the member list. Unread results
-from main agents stay on the graph by default. Grouping uses ownership and
-current state. A newly finished sub-agent can qualify immediately.
+Settled subordinate branches of two or more agents share an **N inactive**
+node. Select it to focus the relevant graph and expand the branch, then use
+**Collapse N** to fold it again. Direct workspace agents remain individual.
+An ordinary unread completion does not keep a settled agent out of its group
+or raise working/attention styling. Its unread count stays on the group summary
+and accessible label, with full state in agent details; Overview never marks it
+read. A newly finished sub-agent can qualify immediately.
 
-Select **N inactive** to search its members while the graph stays folded.
-Search checks every member and displays up to 200 matches. **Open chat** opens
-a managed agent's chat on its owning host. For a provider-native sub-agent,
-**Parent chat** opens the owning agent's conversation. **Show on graph** reveals
-the chosen agent. **Expand branch** shows the members together.
 Working agents, input and permission requests, errors, selected agents,
 agents reporting background work or archive recovery, and delegation
 endpoints stay visible. Agents with an unknown runtime state remain
 unavailable. Counts include every represented agent.
 
-Choose **Classic** for the previous view. It folds quiet subordinate branches
-of two or more, keeps attention-bearing agents and workspace-level agents
-visible, and opens a group by expanding it. **All agents** displays every agent
-in the selected projects. Both modes respect the host and project filters.
-
-The view selector applies to this plugin session. **Use saved default** follows
-the serving host's Visibility settings again. **Reset expanded groups** clears
-manual branch choices. Change the shared default under **Settings → Plugins →
-Overview → Visibility**. Appearance has its own settings.
+Ordinary activity from a folded member can appear on the group without
+expanding it. Host and project filters continue to control the displayed set.
+Appearance controls remain under **Settings → Plugins → Overview → Appearance**.
 
 Light trails follow fresh observed activity along ownership paths, with ancestor
 responses on arrival. Quiet heartbeats also indicate reported working state.

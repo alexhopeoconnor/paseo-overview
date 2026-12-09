@@ -1,13 +1,12 @@
 import type { OverviewModel } from "./model";
 import type { GroupPreferences, OverviewPresentation, OverviewScope } from "./presentation";
-import type { OverviewAppearance, OverviewVisibility } from "./settings";
+import type { OverviewAppearance } from "./settings";
 import type { ProjectView } from "./project-view";
 
-/** Deliver visibility and its authoritative catalogue in one update. */
+/** Deliver the visible projection and its authoritative catalogue in one update. */
 export interface OverviewRenderInput {
   catalog: OverviewModel;
   view: ProjectView;
-  visibility: OverviewVisibility;
   /** Explicit filter/host changes fit the visible set once. */
   refit: boolean;
 }
@@ -53,8 +52,6 @@ export interface OverviewMountOptions {
   onOpenAgent(target: AgentTarget): void;
   onError?(message: string): void;
   onGroupChange?(id: string, expanded: boolean): void;
-  /** A presentation target. Resolving chat ownership requires a real member. */
-  onInspectGroup?(groupId: string, memberIds: readonly string[]): void;
   onSelectionAnchor?(anchor: OverviewAnchor | null): void;
 }
 

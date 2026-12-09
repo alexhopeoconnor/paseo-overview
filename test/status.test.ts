@@ -16,7 +16,8 @@ describe("status presentation", () => {
   it("treats a finished unread result as review, not a permission blocker or error", () => {
     const unread = node({ attention: true, attentionReason: "finished" });
     expect(statusLabel(unread)).toBe("Finished · unread result");
-    expect(statusColour(unread, theme)).toBe(theme.accent);
+    expect(statusColour(unread, theme)).toBe(theme.muted);
+    expect(statusColour({ ...unread, backgroundWork: { count: 1 } }, theme)).toBe(theme.accent);
     expect(needsInput(unread)).toBe(false);
     expect(hasError(unread)).toBe(false);
   });

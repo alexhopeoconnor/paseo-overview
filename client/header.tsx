@@ -9,11 +9,9 @@ import {
 import type { ProjectView } from "../shared/project-view";
 import type { OverviewTheme } from "../shared/renderer";
 import type { OverviewAppearance } from "../shared/settings";
-import type { OverviewVisibility, VisibilityMode } from "../shared/settings";
-import { hasError, needsInput } from "./status";
+import { unreadFinished, hasError, needsInput } from "./status";
 import { scopedNodes } from "./presentation";
 import { buildOwnershipIndex } from "./normalize";
-import { attentionProminent, semanticRoles } from "./visibility";
 import { projectView, unassignedProjectHost } from "./project-filter";
 
 export interface OverviewHeaderProps {
@@ -40,15 +38,6 @@ export interface OverviewHeaderProps {
   onAppearanceBackground?(background: OverviewAppearance["background"]): void;
   onOpenAppearanceSettings?(): void;
   onReloadAppearance?(): void;
-  /** Session visibility override; null means the saved host document. */
-  visibility?: {
-    override: VisibilityMode | null;
-    effective: VisibilityMode;
-    policy?: OverviewVisibility;
-    onMode(mode: VisibilityMode | null): void;
-    onResetExpansions(): void;
-    onOpenSettings?(): void;
-  };
 }
 
 const themeOptions: readonly { label: string; value: OverviewAppearance["theme"] }[] = [
@@ -63,7 +52,7 @@ const backgroundOptions: readonly { label: string; value: OverviewAppearance["ba
   { label: "Off", value: "off" },
 ];
 
-type OpenMenu = "host" | "filter" | "appearance" | "visibility" | null;
+type OpenMenu = "host" | "filter" | "appearance" | null;
 type WebNode = {
   focus?(): void;
   contains?(node: unknown): boolean;
@@ -157,7 +146,6 @@ function MenuChoice({ theme, compact, testID, label, detail, selected, checked, 
 export function OverviewHeader({
   model, view: suppliedView, presentation, hostChoices, theme, compact, onHostFilter, onProjectFilter, onProject, onBack, onMotion, fullscreen,
   appearance, appearanceDisabled, appearanceError, onAppearanceTheme, onAppearanceBackground, onOpenAppearanceSettings, onReloadAppearance,
-  visibility,
 }: OverviewHeaderProps) {
   const [openMenu, setOpenMenu] = useState<OpenMenu>(null);
   const [filterDraft, setFilterDraft] = useState<ReadonlySet<string>>(() => new Set());
@@ -165,18 +153,17 @@ export function OverviewHeader({
   const [filterSearch, setFilterSearch] = useState("");
   const hostTrigger = useRef<View | null>(null);
   const filterTrigger = useRef<View | null>(null);
-  const appearanceTrigger = useRef<View | null>(null), visibilityTrigger = useRef<View | null>(null), menu = useRef<View | null>(null);
+  const appearanceTrigger = useRef<View | null>(null), menu = useRef<View | null>(null);
   const fallbackView = useMemo(() => projectView(model, null), [model]);
   const view = suppliedView ?? fallbackView;
   const { scope, motion } = presentation;
   const nodes = scopedNodes(view.model, scope);
   const ownership = useMemo(() => buildOwnershipIndex(view.model), [view.model]);
-  const roles = useMemo(() => semanticRoles(nodes, ownership), [nodes, ownership]);
   const current = nodes.filter(node => !node.freshness || node.freshness === "current");
   const working = current.filter(node => node.state === "working" && !hasError(node) && !needsInput(node)).length;
   const waiting = current.filter(node => !hasError(node) && needsInput(node)).length;
   const errors = current.filter(hasError).length;
-  const unread = current.filter(node => attentionProminent(node, roles.get(node.id) ?? "orphan", visibility?.policy)).length;
+  const unread = current.filter(unreadFinished).length;
   const managed = nodes.filter(node => node.kind === "agent").length;
   const native = nodes.length - managed;
   const workspace = scope?.kind === "workspace" ? model.workspaces.find(item => item.id === scope.id) : undefined;
@@ -401,30 +388,6 @@ export function OverviewHeader({
       : appearanceDisabled ? <Text style={{ color: theme.muted, fontSize: 11, lineHeight: 15 }}>Loading or saving appearance…</Text> : null}
   </View> : null;
 
-  const visibilityPanel = visibility ? <View testID="overview-visibility-panel"
-    style={[compact ? styles.modalAppearance : [styles.menuPanel, styles.appearancePanel], { borderColor: theme.border, backgroundColor: theme.surface }]}>
-    <View style={styles.appearanceGroup}>
-      <Text style={[styles.appearanceLabel, { color: theme.muted }]}>Default view</Text>
-      {([["compact", "Compact"], ["classic", "Classic"], ["all", "All agents"]] as const).map(([mode, label]) =>
-        <MenuChoice key={mode} theme={theme} compact={compact} testID={`overview-visibility-${mode}`} label={label}
-          detail={visibility.effective === mode ? "Effective now" : undefined} role="radio"
-          checked={visibility.override === mode}
-          onPress={() => { visibility.onMode(mode); setOpenMenu(null); }} />)}
-      <MenuChoice theme={theme} compact={compact} testID="overview-visibility-use-saved" label="Use saved default"
-        detail={visibility.override === null ? `Saved: ${visibility.effective}` : undefined} role="radio"
-        checked={visibility.override === null}
-        onPress={() => { visibility.onMode(null); setOpenMenu(null); }} />
-      <Pressable testID="overview-visibility-reset-expansions" accessibilityRole="button" accessibilityLabel="Reset manual group expansions"
-        onPress={() => { visibility.onResetExpansions(); setOpenMenu(null); }} style={styles.appearanceAction}>
-        <Text style={{ color: theme.selection ?? selection, fontSize: 12, fontWeight: "600" }}>Reset manual expansions</Text>
-      </Pressable>
-      {visibility.onOpenSettings ? <Pressable testID="overview-visibility-settings-link" accessibilityRole="button"
-        onPress={() => { setOpenMenu(null); visibility.onOpenSettings?.(); }} style={styles.appearanceAction}>
-        <Text style={{ color: theme.selection ?? selection, fontSize: 12, fontWeight: "600" }}>Visibility settings →</Text>
-      </Pressable> : null}
-    </View>
-  </View> : null;
-
   const hostRows = [
     <MenuChoice key="all" theme={theme} compact={compact} testID="overview-host-option-all" label="All hosts"
       selected={!presentation.hostFilter} onPress={() => chooseHost(null)} />,
@@ -502,12 +465,6 @@ export function OverviewHeader({
       <View style={[styles.toolbarActions, compact ? styles.compactActions : null]}>
         <ToolbarButton theme={theme} compact={compact} testID="overview-motion" label={motion ? "Pause animation" : "Resume animation"}
           icon={motion ? "Pause" : "Play"} text={compact ? undefined : motion ? "Pause" : "Resume"} active={!motion} onPress={onMotion} />
-        {visibility ? <View style={styles.dropdownAnchor}>
-          <ToolbarButton ref={visibilityTrigger} theme={theme} compact={compact} testID="overview-visibility" label="Visibility"
-            icon="Eye" text={compact ? undefined : "Visibility"} active={openMenu === "visibility"}
-            onPress={() => setOpenMenu(open => open === "visibility" ? null : "visibility")} />
-          {!compact && openMenu === "visibility" ? <View ref={menu} style={styles.appearanceAnchor}>{visibilityPanel}</View> : null}
-        </View> : null}
         {appearance ? <View style={styles.dropdownAnchor}>
           <ToolbarButton ref={appearanceTrigger} theme={theme} compact={compact} testID="overview-appearance" label="Quick appearance"
             icon="Palette" text={compact ? undefined : "Appearance"} active={openMenu === "appearance"}
@@ -543,9 +500,6 @@ export function OverviewHeader({
     </Modal> : null}
     {compact && openMenu === "appearance" && appearance ? <Modal title="Appearance" open onOpenChange={open => { if (!open) setOpenMenu(null); }}>
       <Modal.Content scrollable={false} contentContainerStyle={styles.modalContent}>{appearancePanel}</Modal.Content>
-    </Modal> : null}
-    {compact && openMenu === "visibility" && visibility ? <Modal title="Visibility" open onOpenChange={open => { if (!open) setOpenMenu(null); }}>
-      <Modal.Content scrollable={false} contentContainerStyle={styles.modalContent}>{visibilityPanel}</Modal.Content>
     </Modal> : null}
   </View>;
 }

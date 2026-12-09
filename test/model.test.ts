@@ -10,7 +10,6 @@ import type { OverviewTheme } from "../shared/renderer";
 import { getProjectIconRpc, getRosterRpc } from "../shared/rpc";
 import { canonicalProjectFilter, unassignedScopeId } from "../shared/presentation";
 import { DEFAULT_APPEARANCE, overviewAppearance, overviewAppearanceSchema } from "../shared/settings";
-import { DEFAULT_VISIBILITY, overviewVisibility, overviewVisibilitySchema } from "../shared/settings";
 
 const hostId = "host";
 const agent = (id: string, workspaceId?: string, extra: Partial<AgentRecord> = {}): AgentRecord => ({ id, workspaceId, provider: "codex", title: id, status: "idle", ...extra });
@@ -571,33 +570,5 @@ describe("appearance settings contract", () => {
   it("preserves the existing passive RPC registration names", () => {
     expect(getRosterRpc.name).toBe("overview.roster");
     expect(getProjectIconRpc.name).toBe("overview.project-icon");
-  });
-});
-
-describe("visibility settings contract", () => {
-  it("defines a complete host document with stable identity and defaults", () => {
-    expect(overviewVisibility.id).toBe("visibility");
-    expect(overviewVisibility.scope).toBe("host");
-    expect(overviewVisibility.version).toBe(1);
-    expect(DEFAULT_VISIBILITY).toEqual({
-      mode: "compact", groupWorkspaceAgents: true, subagentUnread: "group",
-      mainAgentUnread: "visible", routineActivity: "group",
-    });
-    expect(overviewVisibilitySchema.parse({})).toEqual(DEFAULT_VISIBILITY);
-    expect(overviewVisibility.schema).toBe(overviewVisibilitySchema);
-  });
-
-  it("defaults omitted fields while rejecting unknown and out-of-contract values", () => {
-    expect(overviewVisibilitySchema.parse({ mode: "classic", groupWorkspaceAgents: false })).toEqual({
-      ...DEFAULT_VISIBILITY, mode: "classic", groupWorkspaceAgents: false,
-    });
-    for (const invalid of [
-      { mode: "busy" },
-      { groupWorkspaceAgents: "yes" },
-      { subagentUnread: "hide" },
-      { mainAgentUnread: "hide" },
-      { routineActivity: "expand" },
-      { mode: "compact", extra: true },
-    ]) expect(overviewVisibilitySchema.safeParse(invalid).success).toBe(false);
   });
 });

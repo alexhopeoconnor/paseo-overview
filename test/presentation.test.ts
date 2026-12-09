@@ -4,7 +4,7 @@ import * as THREE from "three";
 import type { OverviewModel } from "../shared/model";
 import type { OverviewTheme } from "../shared/renderer";
 import { DEFAULT_APPEARANCE } from "../shared/settings";
-import { canRetainSelection, initialPresentation, parentScope, recallPresentation, reconcilePresentation, reducePresentation, rememberPresentation, scopedNodes } from "../client/presentation";
+import { canRetainSelection, containingScope, initialPresentation, parentScope, recallPresentation, reconcilePresentation, reducePresentation, rememberPresentation, scopedNodes } from "../client/presentation";
 import { unassignedScopeId } from "../shared/presentation";
 import { gridPalette, isDarkBackground } from "../client/appearance";
 import { ProceduralAmbientGrid } from "../client/scene/ambient";
@@ -26,6 +26,15 @@ function fixture(): OverviewModel {
 }
 
 describe("shared Overview presentation", () => {
+  it("derives the graph a real group belongs to before expanding", () => {
+    const model = fixture();
+    expect(containingScope({ hostId: "presentation-test", workspaceId: "workspace" }, model)).toEqual({ kind: "workspace", id: "workspace" });
+    expect(containingScope({ hostId: "presentation-test", projectId: "project" }, model)).toEqual({ kind: "project", id: "project" });
+    const unassigned = unassignedScopeId("presentation-test");
+    expect(containingScope({ hostId: "presentation-test" }, model)).toEqual({ kind: "unassigned", id: unassigned });
+    expect(containingScope({ projectId: unassigned }, model)).toEqual({ kind: "unassigned", id: unassigned });
+  });
+
   it("keeps group preferences independent of scope and selection", () => {
     let state = reducePresentation(initialPresentation(), { type: "expand-group", id: "group" });
     state = reducePresentation(state, { type: "select", id: "agent" });
@@ -54,19 +63,8 @@ describe("shared Overview presentation", () => {
     const restored = recallPresentation("session-test");
     expect(restored).toEqual(state);
     expect(restored.groups).not.toBe(state.groups);
-    expect(Object.keys(restored).sort()).toEqual(["groups", "hostFilter", "motion", "projectFilter", "scope", "selectedId", "visibilityMode"]);
+    expect(Object.keys(restored).sort()).toEqual(["groups", "hostFilter", "motion", "projectFilter", "scope", "selectedId"]);
     expect(recallPresentation("unrelated-test").groups.size).toBe(0);
-  });
-
-  it("keeps visibility mode and reset expansions separate from saved defaults", () => {
-    let state = reducePresentation(initialPresentation(), { type: "expand-group", id: "group" });
-    state = reducePresentation(state, { type: "set-visibility-mode", mode: "all" });
-    expect(state.visibilityMode).toBe("all");
-    expect(state.groups.get("group")).toBe("expanded");
-    const reset = reducePresentation(state, { type: "reset-expansions" });
-    expect(reset.visibilityMode).toBe("all");
-    expect(reset.groups.size).toBe(0);
-    expect(reducePresentation(reset, { type: "set-visibility-mode", mode: null }).visibilityMode).toBeNull();
   });
 
   it("waits for an initial native roster before clearing a restored child selection", () => {

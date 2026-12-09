@@ -1,17 +1,14 @@
 import type { OverviewModel, OverviewNode } from "../../shared/model";
 import type { OverviewTheme } from "../../shared/renderer";
-import type { OverviewVisibility } from "../../shared/settings";
 import type { PositionedNode, SceneLayout } from "../layout";
 import type { ActivityBubble } from "../bubbles";
-import { hasError, needsInput, statusLabel } from "../status";
+import { routineCompletion, unreadFinished, hasError, needsInput, statusLabel } from "../status";
 import { boundaryPoint, type Rect, type Point } from "../geometry";
 import { agentIdentity } from "../identity";
 import { identityAccent, nodeAppearance, selectionColour } from "../appearance";
 import { placeNearby, type NearbyPlacement } from "../placement";
 import { collapseControlFont, graphMetrics } from "./metrics";
-import { collapseLabel, inactiveGroupSummary } from "../collapse";
-import { buildOwnershipIndex } from "../normalize";
-import { attentionProminent, semanticRoles } from "../visibility";
+import { collapseLabel, inactiveGroupSummary, inactiveStatusCounts } from "../collapse";
 import { unassignedScopeId } from "../../shared/presentation";
 
 export function createCollapseTextMeasure(): (text: string) => number {
@@ -202,7 +199,6 @@ export class GraphOverlay {
   private transientRevision = 0;
   private bubbleOrder = "";
   private themeSignature: string;
-  private visibility?: OverviewVisibility;
 
   constructor(parent: HTMLElement, private theme: OverviewTheme, private readonly callbacks: Callbacks) {
     this.themeSignature = themeKey(theme);
@@ -215,9 +211,8 @@ export class GraphOverlay {
     this.element.appendChild(this.tooltip); parent.appendChild(this.element);
   }
 
-  sync(layout: SceneLayout, model: OverviewModel, visibility?: OverviewVisibility): void {
+  sync(layout: SceneLayout, model: OverviewModel): void {
     this.model = model;
-    this.visibility = visibility;
     for (const [id, item] of this.nodes) if (!layout.nodes.has(id)) {
       item.button.remove(); this.nodes.delete(id); this.positions.delete(id); this.bodies.delete(id); this.nodeGeometryRevision++;
     }
@@ -232,8 +227,6 @@ export class GraphOverlay {
     }
     const agents = new Map(model.nodes.map(node => [node.id, node]));
     const workspaces = new Map(model.workspaces.map(workspace => [workspace.id, workspace]));
-    const ownership = buildOwnershipIndex(model);
-    const roles = semanticRoles(model.nodes, ownership);
     const projectMembers = new Map<string, OverviewNode[]>();
     const workspaceMembers = new Map<string, OverviewNode[]>();
     for (const agent of model.nodes) {
@@ -349,19 +342,18 @@ export class GraphOverlay {
         : node.kind === "workspace" ? workspaceMembers.get(node.id) ?? [] : completedGroup ? members : agent ? [agent] : [];
       const waiting = descendants.filter(child => !hasError(child) && needsInput(child)).length, errors = descendants.filter(hasError).length;
       const active = descendants.filter(child => (!child.freshness || child.freshness === "current") && child.state === "working" && !hasError(child) && !needsInput(child)).length;
-      const unread = descendants.filter(child => attentionProminent(child, roles.get(child.id) ?? "orphan", this.visibility)).length;
+      const unreadAgents = descendants.filter(unreadFinished);
+      const unread = unreadAgents.length;
       const stale = agent?.freshness && agent.freshness !== "current";
       text(item.badge, stale ? "◌" : errors ? "!" : waiting ? "◆" : node.kind === "project" && active ? String(active) : unread ? "•" : subordinate ? "↳" : active ? "•" : "");
       css(item.badge, { display: item.badge.textContent ? "block" : "none" });
-      item.badgeTone = stale ? "muted" : errors ? "error" : waiting ? "waiting" : active ? "working" : "accent";
-      const summary = agent ? statusLabel(agent) : completedGroup && node.inactiveGroup
-        ? inactiveGroupSummary(node.inactiveGroup)
+      item.badgeTone = stale ? "muted" : errors ? "error" : waiting ? "waiting" : active ? "working" : unread && unreadAgents.every(routineCompletion) ? "muted" : "accent";
+      const summary = agent ? statusLabel(agent) : completedGroup
+        ? inactiveGroupSummary(inactiveStatusCounts(members))
         : `${active} working · ${waiting} waiting · ${errors} errors · ${unread} unread`;
       item.summary = summary;
       const delegations = this.delegationDescriptions.get(node.id)?.join(". ");
-      const groupNoun = this.visibility?.mode === "compact" ? "agents" : "subagents";
-      const groupAction = this.visibility?.mode === "compact" ? "Inspect this group." : "Expand this group.";
-      attribute(item.button, "aria-label", completedGroup ? `${members.length} inactive ${groupNoun}; ${summary}. ${groupAction}` : `${node.label}, ${node.role ?? node.kind.replace("provider-", "")}, ${summary}. ${agent ? "Show details" : "Focus graph"}.${delegations ? ` ${delegations}.` : ""}`);
+      attribute(item.button, "aria-label", completedGroup ? `${members.length} inactive subagents; ${summary}. Expand this group.` : `${node.label}, ${node.role ?? node.kind.replace("provider-", "")}, ${summary}. ${agent ? "Show details" : "Focus graph"}.${delegations ? ` ${delegations}.` : ""}`);
     }
     this.updateTheme(this.theme);
   }
@@ -627,8 +619,7 @@ export class GraphOverlay {
       if (item && anchor && width >= 72 && height >= 64) {
         const descriptions = this.delegationDescriptions.get(item.node.id);
         const group = item.node.kind === "completed-group";
-        const compactGroup = group && this.visibility?.mode === "compact";
-        const text = `${group ? `${item.label.textContent} ${compactGroup ? "agents" : "subagents"}` : item.node.label}\n${agent ? `${agent.provider ?? "Agent"} · ${statusLabel(agent)}` : `${item.summary}\n${group ? (compactGroup ? "Click to inspect and show individual agents" : "Click to expand and show individual subagents") : `Click to explore this ${item.node.kind === "project" ? "project" : "workspace"}`}`}${descriptions?.length ? `\n${descriptions.join("\n")}` : ""}`;
+        const text = `${group ? `${item.label.textContent} subagents` : item.node.label}\n${agent ? `${agent.provider ?? "Agent"} · ${statusLabel(agent)}` : `${item.summary}\n${group ? "Click to expand and show individual subagents" : `Click to explore this ${item.node.kind === "project" ? "project" : "workspace"}`}`}${descriptions?.length ? `\n${descriptions.join("\n")}` : ""}`;
         const tooltipWidth = Math.min(270, width - 24), maxHeight = Math.min(166, height - 16);
         const sizeKey = `${tooltipWidth}:${maxHeight}:${text}`;
         if (this.tooltipSize?.key !== sizeKey) {
