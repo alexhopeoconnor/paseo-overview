@@ -74,7 +74,7 @@ describe("graph ownership", () => {
       agent("known-empty", "one", { backgroundWork: { count: 0 } }),
       agent("unknown", "one"),
     ], [workspace("one")]);
-    expect(result.nodes.map(node => node.state)).toEqual(["working", "idle", "idle", "idle", "idle", "idle", "idle"]);
+    expect(result.nodes.map(node => node.state)).toEqual(["working", "idle", "idle", "idle", "waiting", "idle", "idle"]);
     expect(result.nodes.map(node => node.archiveOperation)).toEqual([
       { state: "in_progress", canRetry: false },
       { state: "children_pending", canRetry: true },
@@ -96,6 +96,41 @@ describe("graph ownership", () => {
     ], [workspace("one")]);
     expect(result.nodes.every(node => !("archiveOperation" in node))).toBe(true);
     expect(result.nodes.every(node => !("backgroundWork" in node))).toBe(true);
+  });
+
+  it("shows passive waitingOn work without inventing permission input", () => {
+    const result = model([
+      agent("waiting", "one", { waitingOn: 2 }),
+      agent("running", "one", { status: "running", waitingOn: 2 }),
+      agent("explicit-none", "one", { waitingOn: 0, backgroundWork: { count: 2 } }),
+      agent("background", "one", { backgroundWork: { count: 2 } }),
+      agent("background-idle", "one", { backgroundWork: { count: 2, runningCount: 0 } }),
+      agent("unknown", "one"),
+      agent("permission", "one", { pendingPermissions: [{}] }),
+    ], [workspace("one")]);
+    expect(result.nodes.map(node => node.state)).toEqual([
+      "waiting", "working", "idle", "waiting", "idle", "idle", "waiting",
+    ]);
+    expect(result.nodes.map(node => node.waitingOn)).toEqual([2, 2, 0, undefined, undefined, undefined, undefined]);
+    expect(result.nodes.map(node => node.attentionReason)).toEqual([null, null, null, null, null, null, "permission"]);
+    expect(result.nodes.map(node => node.backgroundWork)).toEqual([
+      undefined, undefined, { count: 2 }, { count: 2 }, { count: 2, runningCount: 0 }, undefined, undefined,
+    ]);
+    expect(result.nodes.slice(0, -1).every(node => !node.attention)).toBe(true);
+    expect(result.nodes.at(-1)?.attention).toBe(true);
+  });
+
+  it("ignores malformed passive work instead of guessing an idle or permission state", () => {
+    const result = model([
+      agent("bad-waiting", "one", { waitingOn: Number.NaN }),
+      agent("negative-waiting", "one", { waitingOn: -1 }),
+      agent("bad-running", "one", { backgroundWork: { count: 2, runningCount: Number.NaN } }),
+      agent("fallback", "one", { waitingOn: Number.NaN, backgroundWork: { count: 1 } }),
+    ], [workspace("one")]);
+    expect(result.nodes.map(node => node.state)).toEqual(["idle", "idle", "waiting", "waiting"]);
+    expect(result.nodes.map(node => "waitingOn" in node)).toEqual([false, false, false, false]);
+    expect(result.nodes[2].backgroundWork).toEqual({ count: 2 });
+    expect(result.nodes[3].backgroundWork).toEqual({ count: 1 });
   });
 
   it("preserves closed managed agents and canceled native children as distinct outcomes", () => {

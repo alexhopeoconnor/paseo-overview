@@ -7,6 +7,8 @@ export interface AgentRecord {
   requiresAttention?: boolean; attentionReason?: string | null; lastError?: string;
   archivedAt?: string | null; internal?: boolean; providerUnavailable?: boolean;
   archiveOperation?: OverviewArchiveOperation | null; backgroundWork?: OverviewBackgroundWork;
+  /** Passive work the agent is waiting on. Absent from older daemons; never permission. */
+  waitingOn?: number;
 }
 export interface WorkspaceRecord {
   id: string; projectId: string; name: string; projectDisplayName: string;

@@ -37,8 +37,9 @@ navigate relationships; browser zoom works and the graph has no wheel zoom.
 
 Archive progress appears separately from runtime status: **Archiving**,
 **Archive incomplete · children pending** or **Archive unresolved**. A retry hint
-only points to **Open chat**. Known background work is shown without turning a
-missing count into zero. In the browser, recent agent-to-agent notices show their counterpart,
+only points to **Open chat**. Known background work or passive `waitingOn` work is
+shown as **Waiting** without turning a missing count into zero or treating it as a
+permission request; only permission attention says **Waiting for permission**. In the browser, recent agent-to-agent notices show their counterpart,
 direction, notice kind, last contact and retained-delivery count for a few minutes,
 without message text or changes to ownership and delegation.
 Fresh deliveries also draw a brief solid directional route between visible

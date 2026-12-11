@@ -1,8 +1,9 @@
 import type { OverviewArchiveOperation, OverviewNode } from "../shared/model";
 import type { OverviewTheme } from "../shared/renderer";
 
+/** Only an explicit permission request blocks input. Passive work is not attention. */
 export function needsInput(node: OverviewNode): boolean {
-  return node.state === "waiting" || node.attentionReason === "permission";
+  return node.attentionReason === "permission";
 }
 
 export function hasError(node: OverviewNode): boolean {
@@ -40,6 +41,7 @@ export function backgroundWorkLabel(node: OverviewNode): string | undefined {
 function runtimeStatusLabel(node: OverviewNode): string {
   if (hasError(node)) return "Error";
   if (needsInput(node)) return "Waiting for permission";
+  if (node.state === "waiting") return "Waiting";
   if (node.state === "working") return "Working";
   const outcome = node.state === "closed" ? "Closed" : node.state === "canceled" ? "Canceled" : undefined;
   const unavailable = node.state === "unknown" ? "Status unavailable" : undefined;
@@ -68,7 +70,8 @@ export function statusColour(node: OverviewNode, theme: OverviewTheme): string {
   if (node.freshness && node.freshness !== "current") return theme.muted;
   if (hasError(node)) return theme.error;
   if (needsInput(node)) return theme.waiting;
-  if (node.state === "working") return theme.working;
+  // Passive waiting is active work, not an amber input request.
+  if (node.state === "working" || node.state === "waiting") return theme.working;
   if (node.attention && !routineCompletion(node)) return theme.accent;
   return theme.muted;
 }

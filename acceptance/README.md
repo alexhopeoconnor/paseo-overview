@@ -3,6 +3,9 @@
 These runners exercise the real renderer and native components with sanitised
 fixtures. They supplement the focused Vitest tests. Fixture project names,
 messages and IDs are synthetic; do not copy real chat or roster data here.
+The manifest test asserts the literal `0.17.6 || 0.19.0 || 0.21.1` admission
+range; the host still performs the semver check, and packaged acceptance remains
+the evidence that an exact `0.21.1-workstation.N` payload is admitted.
 
 - `renderer.cjs` bundles the actual foreground and perspective-background passes.
   It checks cold loading, grouping, readable nodes, selection, stable depth
@@ -196,9 +199,11 @@ behavior. Set:
 - `OVERVIEW_EXPECT_ROLLBACK`: set to `required` for a release run so a missing predecessor fails the check.
 
 For the supported workstation packages, use `required` for chat previews on
-both hosts. Set client approval to `not-present` on `0.17.6-workstation.2` and
-`required` on `0.19.0-workstation.1`. On the latter the harness exercises the
-approval sheet for the exact plugin and serving host in its isolated browser.
+every host. Set client approval to `not-present` on `0.17.6-workstation.2` and
+`required` on `0.19.0-workstation.1` and `0.21.1-workstation.N`. On the latter
+hosts the harness exercises the approval sheet for the exact plugin and serving
+host in its isolated browser. Select the exact `0.21.1-workstation.N` runtime
+version; the manifest admits `0.21.1` through its stable core.
 
 Every run requires the expectation values. The harness hashes the package before
 starting the daemon and fails on mismatch, then reads the prepared directory's

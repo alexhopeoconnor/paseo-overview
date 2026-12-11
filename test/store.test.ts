@@ -32,6 +32,7 @@ class FakeObservation<T> implements Observation<T> {
     return () => { this.observers.delete(observer); };
   }
   emit(message: unknown) { for (const observer of this.observers) observer.update(message); }
+  observerCount() { return this.observers.size; }
 }
 const parent: AgentRecord = { id: "parent", workspaceId: "workspace", provider: "codex", title: "Parent", status: "running" };
 const child: NativeRecord = { id: "child", parentAgentId: "parent", provider: "codex", title: "Child", description: null, status: "running", toolCallId: "native-tool" };
@@ -241,6 +242,23 @@ describe("Overview observations", () => {
     const after = test.store.model;
     expect(after.nodes).not.toBe(before.nodes);
     expect(after.nodes.find(node => node.id === "host:agent:parent")?.label).toBe("Mutated upstream");
+  });
+
+  it("publishes passive waitingOn work without treating it as permission attention", async () => {
+    const test = setup(); await test.store.start(); await flush(); await vi.advanceTimersByTimeAsync(50);
+    test.directory.emit({ type: "agent_update", payload: { kind: "upsert", agent: {
+      ...parent, status: "idle", waitingOn: 2,
+    } } });
+    await flush(); await vi.advanceTimersByTimeAsync(50);
+    const passive = test.store.model.nodes.find(node => node.kind === "agent")!;
+    expect(passive).toMatchObject({ state: "waiting", attention: false, attentionReason: null, waitingOn: 2 });
+    test.directory.emit({ type: "agent_update", payload: { kind: "upsert", agent: {
+      ...parent, status: "idle", requiresAttention: true, attentionReason: "permission",
+    } } });
+    await flush(); await vi.advanceTimersByTimeAsync(50);
+    expect(test.store.model.nodes.find(node => node.kind === "agent")).toMatchObject({
+      state: "waiting", attention: true, attentionReason: "permission",
+    });
   });
 
   it("invalidates graph collections when a roster callback changes a child", async () => {
@@ -810,7 +828,7 @@ describe("multi-host coordinator", () => {
     const roster: RosterSnapshot = { parentAgentId: "same", availability: "resident",
       cursor: { generation: hostId, revision: 1 }, subagents: [] };
     const providerSnapshot = vi.fn(async () => roster);
-    const getIcon = vi.fn(async (_projectId: string) => null);
+    const getIcon = vi.fn(async (_projectId: string): Promise<ProjectIcon | null> => null);
     const api = {
       observeEvents: vi.fn(() => events),
       agents: {
@@ -1085,6 +1103,100 @@ describe("multi-host coordinator", () => {
     await flush(); await vi.advanceTimersByTimeAsync(50);
     expect(hosts.model.nodes[0]?.label).toBe("New agent");
     expect(isHostAuthoritative(hosts.model, "one")).toBe(true);
+  });
+
+  it("keeps one live observation and reattaches passive fork reads across C1 -> null -> C2 and direct swaps", async () => {
+    const first = coordinatorHost("one", { title: "First" });
+    const second = coordinatorHost("one", { title: "Second" });
+    const third = coordinatorHost("one", { title: "Third" });
+    first.getIcon.mockResolvedValue({ mimeType: "image/png", data: "b2xk" });
+    second.getIcon.mockResolvedValue({ mimeType: "image/png", data: "bmV3" });
+    third.getIcon.mockResolvedValue({ mimeType: "image/png", data: "dGhpcmQ=" });
+    const roster = (id: string, generation: string): RosterSnapshot => ({
+      parentAgentId: "same", availability: "resident", cursor: { generation, revision: 1 },
+      subagents: [{ id, parentAgentId: "same", provider: "codex", title: id, description: null, status: "running" }],
+    });
+    second.providerSnapshot.mockResolvedValue(roster("second-child", "second"));
+    third.providerSnapshot.mockResolvedValue(roster("third-child", "third"));
+    let current: OverviewApi | null = first.api;
+    const acquire = vi.fn(() => {
+      if (!current) throw new Error("Borrowed host unavailable");
+      return current;
+    });
+    const hosts = createOverviewHosts({ acquire, observeActivity: true, onChange: vi.fn(), onError: vi.fn() });
+    disposals.push(() => hosts.dispose());
+    const online = { id: "one", label: "One", status: "online" as const };
+    hosts.setHosts([online]);
+    await flush(); await vi.advanceTimersByTimeAsync(50);
+    expect(hosts.model.nodes.find(node => node.kind === "agent")).toMatchObject({ label: "First" });
+    expect(hosts.model.projects[0]?.iconUrl).toBe("data:image/png;base64,b2xk");
+    expect(first.events.observerCount()).toBe(1);
+    expect(first.directory.observerCount()).toBe(1);
+    expect(first.timelineHandlers.size).toBe(1);
+    expect(first.providerSnapshot).toHaveBeenCalled();
+    expect(first.getIcon).toHaveBeenCalled();
+
+    // C1 -> null: every live observation is released, but the last coherent
+    // graph stays visible and stale rather than becoming an empty host.
+    current = null;
+    hosts.setHosts([{ ...online, status: "offline" }]);
+    await flush(); await vi.advanceTimersByTimeAsync(50);
+    expect(first.events.observerCount()).toBe(0);
+    expect(first.directory.observerCount()).toBe(0);
+    expect(first.timelineHandlers.size).toBe(0);
+    expect(hosts.model.nodes.find(node => node.kind === "agent")).toMatchObject({ label: "First", freshness: "stale" });
+
+    // null -> C2: one new observation and the fork reads now use C2.
+    current = second.api;
+    hosts.setHosts([online]);
+    await flush(); await vi.advanceTimersByTimeAsync(50);
+    expect(hosts.model.nodes.find(node => node.kind === "agent")?.label).toBe("Second");
+    expect(hosts.model.projects[0]?.iconUrl).toBe("data:image/png;base64,bmV3");
+    expect(hosts.model.nodes.some(node => node.id === "one:native:same:second-child")).toBe(true);
+    expect(second.events.observerCount()).toBe(1);
+    expect(second.directory.observerCount()).toBe(1);
+    expect(second.workspace.observerCount()).toBe(1);
+    expect(second.timelineHandlers.size).toBe(1);
+    expect(second.providerSnapshot).toHaveBeenCalled();
+    expect(second.getIcon).toHaveBeenCalled();
+    expect(first.events.observerCount()).toBe(0);
+    expect(first.directory.observerCount()).toBe(0);
+    expect(first.timelineHandlers.size).toBe(0);
+
+    // Direct C1 -> C2 (second -> third): no duplicate listeners on the old or
+    // new client, and stale timers from the replaced store cannot publish.
+    const firstRosterCalls = first.providerSnapshot.mock.calls.length;
+    const firstIconCalls = first.getIcon.mock.calls.length;
+    current = third.api;
+    hosts.setHosts([online]);
+    await flush(); await vi.advanceTimersByTimeAsync(50);
+    expect(hosts.model.nodes.find(node => node.kind === "agent")?.label).toBe("Third");
+    expect(hosts.model.projects[0]?.iconUrl).toBe("data:image/png;base64,dGhpcmQ=");
+    expect(hosts.model.nodes.some(node => node.id === "one:native:same:third-child")).toBe(true);
+    expect(third.events.observerCount()).toBe(1);
+    expect(third.directory.observerCount()).toBe(1);
+    expect(third.workspace.observerCount()).toBe(1);
+    expect(third.timelineHandlers.size).toBe(1);
+    expect(second.events.observerCount()).toBe(0);
+    expect(second.directory.observerCount()).toBe(0);
+    expect(second.workspace.observerCount()).toBe(0);
+    expect(second.timelineHandlers.size).toBe(0);
+    expect(first.providerSnapshot.mock.calls.length).toBe(firstRosterCalls);
+    expect(first.getIcon.mock.calls.length).toBe(firstIconCalls);
+
+    // Real host removal is not a transient swap: it disposes the store, releases
+    // every observation, and a retained callback cannot publish afterwards.
+    const staleHandler = third.timelineHandlers.get("same");
+    hosts.setHosts([]);
+    await flush();
+    expect(hosts.model.hosts).toEqual([]);
+    expect(hosts.model.nodes).toEqual([]);
+    expect(third.events.observerCount()).toBe(0);
+    expect(third.directory.observerCount()).toBe(0);
+    expect(third.workspace.observerCount()).toBe(0);
+    staleHandler?.({ timestamp: "late", event: { type: "turn_started", turnId: "late" } });
+    await vi.advanceTimersByTimeAsync(50);
+    expect(hosts.model.events).toEqual([]);
   });
 
   it("marks an obsolete borrowed store stale on reacquire failure and reconnects safely", async () => {

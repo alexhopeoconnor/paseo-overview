@@ -13,8 +13,21 @@ function knownArchiveOperation(value: AgentRecord["archiveOperation"]): Overview
     && typeof value.canRetry === "boolean") return { state: value.state, canRetry: value.canRetry };
   return undefined;
 }
-function knownBackgroundWork(value: AgentRecord["backgroundWork"]): { count: number } | undefined {
-  return value && Number.isInteger(value.count) && value.count >= 0 ? { count: value.count } : undefined;
+function knownBackgroundWork(value: AgentRecord["backgroundWork"]): { count: number; runningCount?: number } | undefined {
+  if (!value || !Number.isInteger(value.count) || value.count < 0) return undefined;
+  return Number.isInteger(value.runningCount) && value.runningCount! >= 0
+    ? { count: value.count, runningCount: value.runningCount }
+    : { count: value.count };
+}
+function knownWaitingOn(value: AgentRecord["waitingOn"]): number | undefined {
+  return Number.isInteger(value) && value! >= 0 ? value : undefined;
+}
+/** Passive work follows the host: explicit waitingOn first, then counted background work. */
+function passiveWaiting(agent: AgentRecord): boolean {
+  const waitingOn = knownWaitingOn(agent.waitingOn);
+  if (waitingOn !== undefined) return waitingOn > 0;
+  const background = knownBackgroundWork(agent.backgroundWork);
+  return (background?.runningCount ?? background?.count ?? 0) > 0;
 }
 export function agentState(agent: AgentRecord): OverviewState {
   if (agent.pendingPermissions?.length || (agent.requiresAttention && agent.attentionReason === "permission")) return "waiting";
@@ -22,6 +35,7 @@ export function agentState(agent: AgentRecord): OverviewState {
   if (agent.providerUnavailable) return "unknown";
   if (agent.status === "running" || agent.status === "initializing") return "working";
   if (agent.status === "closed") return "closed";
+  if (passiveWaiting(agent)) return "waiting";
   if (agent.status === "idle") return "idle";
   return "unknown";
 }
@@ -49,6 +63,7 @@ export function normalise(input: {
     const parentHost = agent.labels?.["paseo.parent-server-id"] || hostId;
     const archiveOperation = knownArchiveOperation(agent.archiveOperation);
     const backgroundWork = knownBackgroundWork(agent.backgroundWork);
+    const waitingOn = knownWaitingOn(agent.waitingOn);
     return {
       id: displayId(hostId, "agent", agent.id), hostId, kind: "agent", managedAgentId: agent.id,
       workspaceId: agent.workspaceId && knownWorkspaces.has(agent.workspaceId) ? displayId(hostId, "workspace", agent.workspaceId) : null,
@@ -67,6 +82,8 @@ export function normalise(input: {
       ...(archiveOperation !== undefined ? { archiveOperation } : {}),
       // Missing background work is unknown. Only a valid non-negative count is known.
       ...(backgroundWork !== undefined ? { backgroundWork } : {}),
+      // Missing passive work stays unknown; it is never permission attention.
+      ...(waitingOn !== undefined ? { waitingOn } : {}),
     };
   });
   const agentNodes = new Map(nodes.map(node => [node.managedAgentId, node]));

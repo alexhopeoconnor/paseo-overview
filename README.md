@@ -89,8 +89,11 @@ messages read. Routine unread completions alone do not raise working/attention
 styling.
 
 Working, input-blocked, errored, permission-requesting, selected and unavailable
-agents stay visible, as do delegation endpoints and agents with reported
-background work or archive recovery. There is no elapsed-time threshold.
+agents stay visible, as do delegation endpoints and agents with reported passive
+waiting, background work or archive recovery. Permission attention and passive
+waiting stay distinct: only `attentionReason === "permission"` is input-blocked,
+while `waitingOn` or counted background work is shown as passive **Waiting**.
+There is no elapsed-time threshold.
 An ordinary event from a folded member can be shown on the group without
 expanding it or replanning unchanged geometry. Source identity and communication
 endpoints stay with the real agents. Project filters suppress activity from
@@ -186,8 +189,10 @@ chat history. It does not prompt, stop, archive, answer permissions, change
 metadata or clear attention. **Open chat** deliberately navigates into the normal
 Paseo chat screen on the agent's owning host, where that screen's usual behaviour applies.
 
-Optional public agent fields carry archive progress and live background-work
-counts without changing runtime state. A recognized structured delivery on a
+Optional public agent fields carry archive progress, live background-work counts
+and passive `waitingOn` work without changing permission semantics. `waitingOn`
+takes precedence over background work when both are present; older daemons omit
+it and Overview uses counted background work. A recognized structured delivery on a
 managed recipient's timeline is reduced at observation time to bounded
 metadata: semantic identity, host-qualified sender and recipient, notice kind,
 observation time and expiry after about five minutes. The delivered text is never
@@ -267,7 +272,10 @@ committed transform.
 
 ## Host requirements
 
-The plugin uses the public plugin SDK and two maintained host additions:
+The manifest admits the exact stable cores `0.17.6`, `0.19.0` and `0.21.1`, so a
+`0.21.1-workstation.N` host is admitted through its stable core. Admission is not
+capability support. The plugin uses the public plugin SDK and two maintained host
+additions:
 
 - `paseo.projects.getIcon(projectId)` returning the effective project icon.
 - `paseo.agents.ref(id).providerSubagents.snapshot()` returning a passive roster,
@@ -286,6 +294,18 @@ The broad manifest SDK requirement does not assert that an unmodified stock
 host provides these additions. The managed deployment lock records exact tested
 host distribution, source revision and package hash. Missing APIs remain visible
 as coverage errors; there is no fallback to an operation that loads an agent.
+
+Accept a new payload against the exact packaged host, not the manifest literal
+alone. Record the plugin source commit, payload hash and package hash separately,
+then confirm both app and daemon admission. With a dirty Codium editor and
+Overview subscribed, exercise `C1 -> null -> C2` and direct `C1 -> C2` client
+swaps: exactly one event and timeline observation may remain, the passive roster
+and `projects.getIcon` bytes must come from the current host client, and an icon
+revision must replace the cached bytes. Real host removal must release those
+subscriptions and must not replay the old host. The exact packaged-plugin runner
+remains `acceptance/packaged.cjs`; set `OVERVIEW_EXPECT_RUNTIME_VERSION` to the
+selected `0.21.1-workstation.N` package and use `required` for chat previews and
+client approval on that host.
 
 ## Installation
 

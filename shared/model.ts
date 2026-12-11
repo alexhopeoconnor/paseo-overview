@@ -17,6 +17,8 @@ export interface OverviewArchiveOperation {
 /** Known live background work. An absent value means unknown, not zero. */
 export interface OverviewBackgroundWork {
   count: number;
+  /** Running items when the host distinguishes them; omitted means all count. */
+  runningCount?: number;
 }
 
 /**
@@ -103,6 +105,8 @@ export interface OverviewNode {
   archiveOperation?: OverviewArchiveOperation | null;
   /** Absent means unknown background work; `{ count: 0 }` is explicit known-none. */
   backgroundWork?: OverviewBackgroundWork;
+  /** Absent means the host did not report passive work; zero is explicit known-none. */
+  waitingOn?: number;
 }
 
 export interface OverviewEdge {

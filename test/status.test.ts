@@ -23,7 +23,7 @@ describe("status presentation", () => {
   });
 
   it("uses permission and error reasons even while a provider status remains idle", () => {
-    const permission = node({ attention: true, attentionReason: "permission" });
+    const permission = node({ state: "waiting", attention: true, attentionReason: "permission" });
     const error = node({ attention: true, attentionReason: "error" });
     expect(statusLabel(permission)).toBe("Waiting for permission");
     expect(statusColour(permission, theme)).toBe(theme.waiting);
@@ -31,6 +31,19 @@ describe("status presentation", () => {
     expect(statusLabel(error)).toBe("Error");
     expect(statusColour(error, theme)).toBe(theme.error);
     expect(hasError(error)).toBe(true);
+  });
+
+  it("shows passive waiting as active work without treating it as input-blocked permission", () => {
+    const passive = node({ state: "waiting", waitingOn: 2 });
+    expect(statusLabel(passive)).toBe("Waiting");
+    expect(statusColour(passive, theme)).toBe(theme.working);
+    expect(needsInput(passive)).toBe(false);
+    expect(hasError(passive)).toBe(false);
+    expect(statusLabel({ ...passive, backgroundWork: { count: 2 } })).toBe("Waiting · 2 background tasks");
+    expect(statusLabel({ ...passive, freshness: "stale" })).toBe("Last known · waiting");
+    expect(needsInput(node({ state: "waiting" }))).toBe(false);
+    expect(statusLabel(node({ state: "waiting", attention: true, attentionReason: "permission" })))
+      .toBe("Waiting for permission");
   });
 
   it("keeps working, finished, closed, canceled, idle and unavailable states distinguishable without attention", () => {
@@ -82,10 +95,10 @@ describe("status presentation", () => {
   });
 
   it("shows only positive known background work and keeps a zero count quiet", () => {
-    expect(statusLabel(node({ backgroundWork: { count: 2 } }))).toBe("Idle · 2 background tasks");
-    expect(statusLabel(node({ backgroundWork: { count: 1 } }))).toBe("Idle · 1 background task");
+    expect(statusLabel(node({ state: "waiting", backgroundWork: { count: 2 } }))).toBe("Waiting · 2 background tasks");
+    expect(statusLabel(node({ state: "waiting", backgroundWork: { count: 1 } }))).toBe("Waiting · 1 background task");
     expect(statusLabel(node({ backgroundWork: { count: 0 } }))).toBe("Idle");
     expect(statusLabel(node())).toBe("Idle");
-    expect(statusColour(node({ backgroundWork: { count: 2 } }), theme)).toBe(theme.muted);
+    expect(statusColour(node({ state: "waiting", backgroundWork: { count: 2 } }), theme)).toBe(theme.working);
   });
 });
