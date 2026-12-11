@@ -594,6 +594,22 @@ async function capturedReplay(browser, fixturePath, errors) {
       'A confirmed removal that changes packing matches a fresh fit');
     await page.evaluate(() => { window.overviewTest.loadNative(); window.overviewTest.focus(null); window.overviewTest.motion(false); });
     await settle(page);
+    // A dense workspace archive removes a branch without removing its project.
+    // The surviving project must refit through the same path as a fresh fit.
+    assert.equal(await node(page, 'w0').count(), 1, 'Dense workspace is present before archive');
+    const beforeWorkspaceArchive = await page.evaluate(() => window.overviewTest.layoutEvidence());
+    assert.equal(await page.evaluate(() => window.overviewTest.removeWorkspace('w0')), true);
+    await settle(page);
+    assert.equal(await node(page, 'w0').count(), 0, 'Archived workspace disappears');
+    const afterWorkspaceArchive = await page.evaluate(() => window.overviewTest.layoutEvidence());
+    assert.ok(afterWorkspaceArchive.some(project => project.scale
+      > (beforeWorkspaceArchive.find(previous => previous.id === project.id)?.scale ?? Infinity) + 0.001),
+      'Archiving a dense workspace enlarges the remaining project framing');
+    assert.deepEqual(afterWorkspaceArchive.sort((a, b) => a.id.localeCompare(b.id)),
+      (await page.evaluate(() => window.overviewTest.freshFitEvidence())).sort((a, b) => a.id.localeCompare(b.id)),
+      'A dense workspace archive matches a fresh fit');
+    await page.evaluate(() => { window.overviewTest.loadNative(); window.overviewTest.focus(null); window.overviewTest.motion(false); });
+    await settle(page);
     // Finish the restored structure before admitting activity: ownership pulses
     // intentionally disappear during a structural transition.
     await page.evaluate(() => window.overviewTest.motion(true));

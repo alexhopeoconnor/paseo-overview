@@ -125,23 +125,61 @@ async function checkArchiveRefit({ page, client, overviewUrl, workspaceId, agent
   await page.locator(`[data-overview-id="${survivorId}"]`).click();
   await page.getByTestId("overview-selection").waitFor({ state: "visible" });
   const canvas = await page.getByTestId("overview-canvas-host").locator("canvas").elementHandle();
-  const geometry = () => page.locator('[data-overview-kind="project"]').evaluateAll(nodes => nodes.map(node => {
-    const box = node.getBoundingClientRect();
-    const matrix = new DOMMatrixReadOnly(getComputedStyle(node).transform);
-    return { id: node.dataset.overviewId, x: box.x, y: box.y, width: box.width, height: box.height, scale: matrix.a };
-  }).sort((a, b) => a.id.localeCompare(b.id)));
-  const before = await geometry();
+  const projectFrame = () => page.locator('[data-overview-kind="project"]').evaluateAll(nodes => {
+    const host = document.querySelector('[data-testid="overview-canvas-host"]').getBoundingClientRect();
+    return {
+      host: { width: host.width, height: host.height },
+      projects: nodes.map(node => {
+        const box = node.getBoundingClientRect();
+        const matrix = new DOMMatrixReadOnly(getComputedStyle(node).transform);
+        return { id: node.dataset.overviewId, x: box.x - host.x, y: box.y - host.y,
+          width: box.width, height: box.height, scale: matrix.a };
+      }).sort((a, b) => a.id.localeCompare(b.id)),
+    };
+  });
+  const sameFrame = (left, right) => left.projects.length === right.projects.length
+    && Math.abs(left.host.width - right.host.width) < 0.1
+    && Math.abs(left.host.height - right.host.height) < 0.1
+    && left.projects.every((node, index) => {
+      const other = right.projects[index];
+      return other && node.id === other.id
+        && ["x", "y", "width", "height", "scale"].every(key => Math.abs(node[key] - other[key]) < 0.1);
+    });
+  // A fixed delay can capture a pre-refit frame under software rendering, and
+  // viewport-relative boxes can differ when a control changes the page gutter.
+  // Require a real changed frame, then consecutive stable frames in one host
+  // projection. This preserves the packing assertions rather than widening them.
+  const settledFrame = async (label, previous) => {
+    const deadline = Date.now() + 30_000;
+    let reference = null, stable = 0, changed = !previous;
+    while (Date.now() < deadline) {
+      await page.evaluate(() => new Promise(resolve =>
+        requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      const frame = await projectFrame();
+      if (previous && !changed) changed = frame.projects.some((node, index) => {
+        const prior = previous.projects[index];
+        return !prior || node.id !== prior.id
+          || ["x", "y", "width", "height", "scale"].some(key => Math.abs(node[key] - prior[key]) > 0.1);
+      });
+      if (reference && changed && sameFrame(reference, frame)) {
+        if (++stable >= 3) return frame;
+      } else { reference = frame; stable = 0; }
+      await delay(50);
+    }
+    throw new Error(`Timed out waiting for settled project geometry: ${label}`);
+  };
+  const beforeFrame = await settledFrame("before archive fitting");
+  const before = beforeFrame.projects;
   await client.archiveWorkspace(workspaceId);
   await waitFor(async () => await page.locator('[data-overview-kind="workspace"]').count() === 13
     && await page.locator('[data-overview-kind="agent"]').count() === 14, "authoritative workspace archive disappears without reload");
   await waitFor(async () => await representedNative() === nativeCounts.after, "surviving native inventory after archive");
-  await delay(300);
-  const after = await geometry();
+  const afterFrame = await settledFrame("archive refit", beforeFrame);
+  const after = afterFrame.projects;
   assert.ok(await canvas.evaluate(element => element.isConnected
     && element === document.querySelector('[data-testid="overview-canvas-host"] canvas')), "Archive preserves the renderer canvas");
   assert.ok(await page.getByTestId("overview-selection").isVisible(), "Archive preserves a separately surviving selection");
   assert.ok((await page.getByTestId("overview-selection").innerText()).includes(survivor.title), "The surviving agent stays selected");
-  assert.ok(after.some((node, index) => node.scale > before[index].scale + 0.001), "Removing the dense branch enlarges remaining project framing");
   await page.screenshot({ path: path.join(output, "archive-refit.png") });
 
   // An explicit all-project Apply invokes the established fresh-fit path.
@@ -150,9 +188,16 @@ async function checkArchiveRefit({ page, client, overviewUrl, workspaceId, agent
   const option = page.locator('[data-testid^="overview-project-filter-option-"]').first();
   await option.click(); await option.click();
   await page.getByTestId("overview-project-filter-apply").click();
-  await delay(200);
-  const fresh = await geometry();
-  fs.writeFileSync(path.join(output, "archive-refit-evidence.json"), JSON.stringify({ before, after, fresh, nativeCounts }, null, 2));
+  const freshFrame = await settledFrame("explicit fresh fit");
+  const fresh = freshFrame.projects;
+  const sameProjection = Math.abs(afterFrame.host.width - freshFrame.host.width) < 0.5
+    && Math.abs(afterFrame.host.height - freshFrame.host.height) < 0.5;
+  fs.writeFileSync(path.join(output, "archive-refit-evidence.json"), JSON.stringify({
+    before, after, fresh, nativeCounts,
+    projection: { before: beforeFrame.host, after: afterFrame.host, fresh: freshFrame.host, matched: sameProjection },
+  }, null, 2));
+  assert.ok(after.some((node, index) => node.scale > before[index].scale + 0.001), "Removing the dense branch enlarges remaining project framing");
+  assert.ok(sameProjection, `Archive refit and explicit fit share one viewport: ${JSON.stringify({ after: afterFrame.host, fresh: freshFrame.host })}`);
   assert.deepEqual(after.map(node => node.id), fresh.map(node => node.id));
   for (let index = 0; index < after.length; index++) for (const key of ["x", "y", "width", "height", "scale"])
     assert.ok(Math.abs(after[index][key] - fresh[index][key]) < 0.5,

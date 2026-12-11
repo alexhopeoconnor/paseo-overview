@@ -196,6 +196,18 @@ function removeProjectFixture(id: string) {
     events: current.events.filter(event => !nodeIds.has(event.nodeId)) }), "removal-project");
   return true;
 }
+function removeWorkspaceFixture(id: string) {
+  const workspace = current.workspaces.find(item => item.id === id);
+  if (!workspace) return false;
+  const nodeIds = new Set(current.nodes.filter(node => node.workspaceId === id).map(node => node.id));
+  update(addEdges({ ...current,
+    projects: current.projects.map(project => project.workspaceIds.includes(id)
+      ? { ...project, workspaceIds: project.workspaceIds.filter(workspaceId => workspaceId !== id) } : project),
+    workspaces: current.workspaces.filter(item => item.id !== id),
+    nodes: current.nodes.filter(node => !nodeIds.has(node.id)), edges: [],
+    events: current.events.filter(event => !nodeIds.has(event.nodeId)) }), "removal-workspace");
+  return true;
+}
 let communicationSequence = 0;
 function addCommunicationFixture(senderId: string, recipientId: string, kind: OverviewCommunication["kind"] = "message") {
   const now = Date.now(), id = `fixture-communication-${++communicationSequence}`;
@@ -309,6 +321,7 @@ function addCommunicationFixture(senderId: string, recipientId: string, kind: Ov
   removeManaged(id: string) { return removeManagedNode(id); },
   unloadNative(parentId: string) { return unloadNativeRoster(parentId); },
   removeProject(id: string) { return removeProjectFixture(id); },
+  removeWorkspace(id: string) { return removeWorkspaceFixture(id); },
   communication(senderId: string, recipientId: string, kind: OverviewCommunication["kind"] = "message") {
     addCommunicationFixture(senderId, recipientId, kind);
   },
