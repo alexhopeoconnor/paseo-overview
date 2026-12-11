@@ -845,10 +845,9 @@ async function run() {
         && box.card.y + box.card.height <= box.graph.y + box.graph.height + 1,
         `Details card stays within a short viewport ${when}: ${JSON.stringify(box)}`);
     }
-    // The floating positioner clamps asynchronously through Floating UI. A fixed
-    // delay can sample the pre-clamp card while the installed graph is busy.
-    // Wait for three consecutive frames whose graph and card geometry satisfy
-    // the exact original containment bound; retain the samples for diagnosis.
+    // The anchor continues moving as the graph animation settles. Keep the
+    // containment bound on every observation; compare consecutive frames
+    // with the same subpixel precision as the archive framing check.
     let shortViewport;
     try {
       const settled = await page.waitForFunction(() => {
@@ -856,8 +855,9 @@ async function run() {
         const card = document.querySelector('[data-testid="overview-details-popover"]');
         if (!graph || !card) return false;
         const g = graph.getBoundingClientRect(), c = card.getBoundingClientRect();
-        const contained = c.y >= g.y && c.y + c.height <= g.y + g.height + 1;
-        const state = window.__overviewShortViewport ??= { key: null, stable: 0, samples: [] };
+        const contained = c.width > 0 && c.height > 0 && getComputedStyle(card).visibility === "visible"
+          && c.x >= g.x && c.right <= g.right + 1 && c.y >= g.y && c.bottom <= g.bottom + 1;
+        const state = window.__overviewShortViewport ??= { reference: null, stable: 0, samples: [] };
         if (state.samples.length < 240) state.samples.push({
           at: performance.now(),
           graph: { x: g.x, y: g.y, width: g.width, height: g.height },
@@ -865,8 +865,14 @@ async function run() {
           contained, maxHeight: getComputedStyle(card).maxHeight,
           placement: card.dataset.overviewPlacement ?? null,
         });
-        const key = `${g.x}:${g.y}:${g.width}:${g.height}|${c.x}:${c.y}:${c.width}:${c.height}`;
-        if (state.key === key && contained) state.stable++; else { state.key = key; state.stable = contained ? 1 : 0; }
+        if (!contained) throw new Error("The visible details card escaped the graph during settling.");
+        const frame = [g.x, g.y, g.width, g.height, c.x, c.y, c.width, c.height];
+        if (state.reference && frame.every((value, i) => Math.abs(value - state.reference[i]) < 0.1)) {
+          state.stable++;
+        } else {
+          state.reference = frame;
+          state.stable = 1;
+        }
         return state.stable >= 3 ? {
           graph: { x: g.x, y: g.y, width: g.width, height: g.height },
           card: { x: c.x, y: c.y, width: c.width, height: c.height },
