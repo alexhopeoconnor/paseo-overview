@@ -21,6 +21,7 @@ new AgentSideConnection(connection => ({
   async prompt({ sessionId, prompt }) {
     record("prompt");
     const long = prompt?.some(item => item.type === "text" && item.text.includes("long preview"));
+    const longIndependence = prompt?.some(item => item.type === "text" && item.text.includes("long preview independence"));
     const fragmented = prompt?.some(item => item.type === "text" && item.text.includes("fragmented preview"));
     if (fragmented) {
       for (const text of ["The ", "tests have ", "passed. I am checking ", "the next operation. "]) {
@@ -35,7 +36,10 @@ new AgentSideConnection(connection => ({
     }
     const text = long ? "Bounded Overview preview. ".repeat(1800) + "ACCEPTANCE_RESPONSE_END" : "Checking the Overview observation stream. ";
     await connection.sessionUpdate({ sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } });
-    await delay(1800);
+    // Hold the independence stream open long enough for the packaged DOM
+    // capture to observe the bounded preview independently of the terminal
+    // replacement. Other long-preview checks keep their original timing.
+    await delay(longIndependence ? 5000 : 1800);
     await connection.sessionUpdate({ sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "The deterministic acceptance check completed." } } });
     return { stopReason: "end_turn" };
   },

@@ -57,6 +57,21 @@ function visible(): Promise<void> {
     positioner.update(anchor(0.5, 0.5));
     await visible();
   },
+  stalePosition(x: number, y: number) {
+    // Reproduce the installed stale box: move the visible card out of the new
+    // graph, then trigger a position update and measure synchronously before
+    // Floating UI's async candidate resolution.
+    card.style.top = `${(parseFloat(card.style.top) || 0) + 100}px`;
+    positioner.update(anchor(x, y));
+    const g = graph.getBoundingClientRect(), c = card.getBoundingClientRect();
+    return {
+      graph: { x: g.x, y: g.y, width: g.width, height: g.height },
+      card: { x: c.x, y: c.y, width: c.width, height: c.height },
+      contained: c.x >= g.x && c.y >= g.y && c.x + c.width <= g.x + g.width + 1 && c.y + c.height <= g.y + g.height + 1,
+      inset12: c.x >= g.x + 11.5 && c.y >= g.y + 11.5 && c.x + c.width <= g.x + g.width - 11.5 && c.y + c.height <= g.y + g.height - 11.5,
+      visibility: card.style.visibility,
+    };
+  },
   setZoom(value: number) { zoom = value; sizeShell(); },
   offsetParentVariant() {
     area.style.border = "3px solid #cbd5e1";

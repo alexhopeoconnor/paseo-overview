@@ -822,10 +822,67 @@ async function run() {
     await page.locator('[data-overview-kind="agent"][aria-label^="Acceptance agent 1.1"]').click();
     await page.getByTestId("overview-selection").waitFor({state:"visible"});
     await page.setViewportSize({width:1440,height:440});
-    await delay(300);
+    // Sample the first painted resize and the original 300 ms deadline. Measure
+    // the card and graph together so animation cannot change one between reads.
+    const [earlyShortViewport, originalDeadline] = await page.evaluate(() => {
+      const read = () => {
+        const graph = document.querySelector('[data-testid="overview-canvas-host"]');
+        const card = document.querySelector('[data-testid="overview-details-popover"]');
+        if (!graph || !card || getComputedStyle(card).visibility !== "visible") return null;
+        const g = graph.getBoundingClientRect(), c = card.getBoundingClientRect();
+        return { at: performance.now(), graph: { x: g.x, y: g.y, width: g.width, height: g.height },
+          card: { x: c.x, y: c.y, width: c.width, height: c.height } };
+      };
+      return Promise.all([
+        new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(read())))),
+        new Promise(resolve => setTimeout(() => resolve(read()), 300)),
+      ]);
+    });
+    fs.writeFileSync(path.join(output, "details-short-early.json"),
+      JSON.stringify({ early: earlyShortViewport, originalDeadline }, null, 2));
+    for (const [when, box] of [["at first paint", earlyShortViewport], ["at 300 ms", originalDeadline]]) {
+      assert.ok(box && box.card.height > 0 && box.card.y >= box.graph.y
+        && box.card.y + box.card.height <= box.graph.y + box.graph.height + 1,
+        `Details card stays within a short viewport ${when}: ${JSON.stringify(box)}`);
+    }
+    // The floating positioner clamps asynchronously through Floating UI. A fixed
+    // delay can sample the pre-clamp card while the installed graph is busy.
+    // Wait for three consecutive frames whose graph and card geometry satisfy
+    // the exact original containment bound; retain the samples for diagnosis.
+    let shortViewport;
+    try {
+      const settled = await page.waitForFunction(() => {
+        const graph = document.querySelector('[data-testid="overview-canvas-host"]');
+        const card = document.querySelector('[data-testid="overview-details-popover"]');
+        if (!graph || !card) return false;
+        const g = graph.getBoundingClientRect(), c = card.getBoundingClientRect();
+        const contained = c.y >= g.y && c.y + c.height <= g.y + g.height + 1;
+        const state = window.__overviewShortViewport ??= { key: null, stable: 0, samples: [] };
+        if (state.samples.length < 240) state.samples.push({
+          at: performance.now(),
+          graph: { x: g.x, y: g.y, width: g.width, height: g.height },
+          card: { x: c.x, y: c.y, width: c.width, height: c.height },
+          contained, maxHeight: getComputedStyle(card).maxHeight,
+          placement: card.dataset.overviewPlacement ?? null,
+        });
+        const key = `${g.x}:${g.y}:${g.width}:${g.height}|${c.x}:${c.y}:${c.width}:${c.height}`;
+        if (state.key === key && contained) state.stable++; else { state.key = key; state.stable = contained ? 1 : 0; }
+        return state.stable >= 3 ? {
+          graph: { x: g.x, y: g.y, width: g.width, height: g.height },
+          card: { x: c.x, y: c.y, width: c.width, height: c.height },
+          samples: state.samples,
+        } : false;
+      }, null, { timeout: 10_000, polling: "raf" });
+      shortViewport = await settled.jsonValue();
+    } catch (error) {
+      const samples = await page.evaluate(() => window.__overviewShortViewport?.samples ?? []).catch(() => []);
+      fs.writeFileSync(path.join(output, "details-short-timeline.json"), JSON.stringify({ settled: false, samples }, null, 2));
+      throw error;
+    }
+    fs.writeFileSync(path.join(output, "details-short-timeline.json"), JSON.stringify({ settled: true, early: earlyShortViewport, originalDeadline, ...shortViewport }, null, 2));
     const inspector=page.getByTestId("overview-selection");
-    const cardBox = await page.getByTestId("overview-details-popover").boundingBox();
-    const graphBox = await page.getByTestId("overview-canvas-host").boundingBox();
+    const cardBox = shortViewport.card;
+    const graphBox = shortViewport.graph;
     assert.ok(cardBox.y >= graphBox.y && cardBox.y + cardBox.height <= graphBox.y + graphBox.height + 1, "Details card stays within a short viewport");
     await page.screenshot({path:path.join(output,"inspector-scroll.png")});
     // Navigation is an explicit user action, outside the passive observation assertions above.
@@ -904,23 +961,39 @@ async function run() {
         return null;
       }, "current target timeline subscription acknowledged", 20_000);
       await client.sendAgentMessage(agents[0].id,"Run the long preview independence check.");
-      const preview = page.locator('[data-overview-bubble]').filter({hasText:"Bounded Overview"}).first();
-      const visiblePreview = await waitFor(async () => await preview.evaluate(element => {
-        const style = getComputedStyle(element), rect = element.getBoundingClientRect();
-        if (style.display === "none" || style.visibility !== "visible" || Number(style.opacity) === 0 || rect.width <= 0 || rect.height <= 0) return false;
-        const viewport = window.visualViewport;
-        const left = viewport?.offsetLeft ?? 0, top = viewport?.offsetTop ?? 0;
-        const right = left + (viewport?.width ?? innerWidth), bottom = top + (viewport?.height ?? innerHeight);
-        const x = (Math.max(left, rect.left) + Math.min(right, rect.right)) / 2;
-        const y = (Math.max(top, rect.top) + Math.min(bottom, rect.bottom)) / 2;
-        if (rect.right <= left || rect.left >= right || rect.bottom <= top || rect.top >= bottom) return false;
-        const hit = document.elementFromPoint(x, y);
-        if (!hit || (hit !== element && !element.contains(hit))) return false;
-        return { x: rect.x, y: rect.y, width: rect.width, height: rect.height, viewport: { left, top, right, bottom }, hitTest: true };
-      }), "visible bounded live long response preview");
-      const previewText = await preview.innerText();
+      // A locator.evaluate waits inside Playwright for the locator itself, so a
+      // transient bubble can be replaced before the next outer poll. Sample the
+      // live DOM in-page every frame and capture the first visible, hit-testable
+      // bounded preview.
+      const captured = await page.waitForFunction(() => {
+        const matches = [...document.querySelectorAll('[data-overview-bubble]')]
+          .filter(element => (element.textContent ?? "").includes("Bounded Overview"));
+        for (const element of matches) {
+          const style = getComputedStyle(element), rect = element.getBoundingClientRect();
+          if (style.display === "none" || style.visibility !== "visible" || Number(style.opacity) === 0 || rect.width <= 0 || rect.height <= 0) continue;
+          const viewport = window.visualViewport;
+          const left = viewport?.offsetLeft ?? 0, top = viewport?.offsetTop ?? 0;
+          const right = left + (viewport?.width ?? innerWidth), bottom = top + (viewport?.height ?? innerHeight);
+          const x = (Math.max(left, rect.left) + Math.min(right, rect.right)) / 2;
+          const y = (Math.max(top, rect.top) + Math.min(bottom, rect.bottom)) / 2;
+          if (rect.right <= left || rect.left >= right || rect.bottom <= top || rect.top >= bottom) continue;
+          const hit = document.elementFromPoint(x, y);
+          if (!hit || (hit !== element && !element.contains(hit))) continue;
+          return { text: element.innerText, x: rect.x, y: rect.y, width: rect.width, height: rect.height,
+            viewport: { left, top, right, bottom }, hitTest: true };
+        }
+        return false;
+      }, null, { timeout: 30_000, polling: "raf" });
+      const visiblePreview = await captured.jsonValue();
+      const previewText = visiblePreview.text;
       assert.ok(previewText.length < 320 && previewText.includes("…"), "Disabled chat truncation cannot enlarge Overview's bounded preview");
-      fs.writeFileSync(path.join(output, "preview-readiness.json"), JSON.stringify({ subscription: readySubscription, visiblePreview, textLength: previewText.length, truncated: true }, null, 2));
+      assert.ok(visiblePreview.height < 120 && visiblePreview.width < 360, "Long response preview retains a compact measured footprint");
+      fs.writeFileSync(path.join(output, "preview-readiness.json"), JSON.stringify({
+        subscription: readySubscription,
+        visiblePreview: { x: visiblePreview.x, y: visiblePreview.y, width: visiblePreview.width, height: visiblePreview.height,
+          viewport: visiblePreview.viewport, hitTest: visiblePreview.hitTest },
+        text: previewText, textLength: previewText.length, truncated: true,
+      }, null, 2));
       await delay(2200);
       await page.locator('[data-overview-kind="agent"][aria-label^="Acceptance agent 1.1"]').click();
       await page.getByTestId("overview-open-chat").click();

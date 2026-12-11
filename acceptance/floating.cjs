@@ -42,6 +42,13 @@ function bounded(value, label) {
       <div class="node" data-overview-id="right" data-overview-highlighted="true" style="left:54%;top:10%;width:32%;height:70%"></div>
     </div><div id="card"><div id="content"><h3>${'Review routes and passive observations across multiple concurrent projects. '.repeat(9)}</h3><p>Finished · unread result</p><p>Application / Deployment and release review</p><p>${'Recent bounded activity preview. '.repeat(12)}</p><button id="open">Open chat →</button></div></div></div></div></html>`);
     await page.addScriptTag({ path: `${output}/floating.js` });
+    await page.evaluate(() => {
+      const nativeAll = Promise.all.bind(Promise);
+      window.__delayFloatingCandidates = false;
+      Promise.all = values => window.__delayFloatingCandidates && Array.isArray(values) && values.length === 4
+        ? new Promise((resolve, reject) => setTimeout(() => nativeAll(values).then(resolve, reject), 800))
+        : nativeAll(values);
+    });
     const runCase = async (name, x, y) => {
       const before = (await inspect(page)).graph;
       await page.evaluate(({ x, y }) => window.floatingTest.place(x, y), { x, y });
@@ -51,6 +58,53 @@ function bounded(value, label) {
       cases.push({ name, ...value });
     };
     await runCase('tall-centre', 0.5, 0.5);
+    await page.setViewportSize({ width: 1440, height: 440 });
+    // The card is already open when the viewport shrinks. Wait for the
+    // positioner's asynchronous clamp to settle instead of assuming one frame.
+    await page.waitForFunction(() => {
+      const graph = document.getElementById('graph'), card = document.getElementById('card');
+      if (Math.abs(graph.getBoundingClientRect().height - 323) >= 1) return false;
+      const g = graph.getBoundingClientRect(), c = card.getBoundingClientRect();
+      const key = `${g.x}:${g.y}:${g.width}:${g.height}|${c.x}:${c.y}:${c.width}:${c.height}`;
+      const state = window.__floatingShortResize ??= { key: null, stable: 0 };
+      if (state.key === key) state.stable++; else { state.key = key; state.stable = 1; }
+      return state.stable >= 3;
+    }, null, { timeout: 10_000, polling: 'raf' });
+    bounded(await inspect(page), 'short-resize-with-open-card');
+    const stale = await page.evaluate(() => window.floatingTest.stalePosition(0.2, 0.2));
+    assert.ok(stale.contained, `Stale visible card is clamped before async placement: ${JSON.stringify(stale)}`);
+    assert.ok(stale.inset12, `Stale visible card keeps the 12px inset immediately: ${JSON.stringify(stale)}`);
+    assert.equal(stale.visibility, 'visible');
+    await page.waitForFunction(() => {
+      const card = document.getElementById('card'), graph = document.getElementById('graph');
+      const c = card.getBoundingClientRect(), g = graph.getBoundingClientRect();
+      const key = `${g.x}:${g.y}:${g.width}:${g.height}|${c.x}:${c.y}:${c.width}:${c.height}`;
+      const state = window.__floatingStaleSettle ??= { key: null, stable: 0 };
+      if (state.key === key) state.stable++; else { state.key = key; state.stable = 1; }
+      return state.stable >= 3;
+    }, null, { timeout: 10_000, polling: 'raf' });
+    const staleSettled = await inspect(page);
+    bounded(staleSettled, 'stale-position-final');
+    cases.push({ name: 'stale-position-immediate', early: stale, final: staleSettled });
+    // Delay the async candidates deterministically, then shrink the graph while
+    // the card is visible. The early frame must already be clamped.
+    await page.evaluate(() => { window.__delayFloatingCandidates = true; });
+    await page.setViewportSize({ width: 1440, height: 360 });
+    await page.waitForFunction(() => Math.abs(document.getElementById('graph').getBoundingClientRect().height - 243) < 2);
+    const delayedEarly = await inspect(page);
+    bounded(delayedEarly, 'delayed-candidates-early');
+    cases.push({ name: 'delayed-candidates-early', ...delayedEarly });
+    await page.waitForTimeout(900);
+    await page.waitForFunction(() => {
+      const card = document.getElementById('card'), graph = document.getElementById('graph');
+      const c = card.getBoundingClientRect(), g = graph.getBoundingClientRect();
+      const key = `${g.x}:${g.y}:${g.width}:${g.height}|${c.x}:${c.y}:${c.width}:${c.height}`;
+      const state = window.__floatingDelayedSettle ??= { key: null, stable: 0 };
+      if (state.key === key) state.stable++; else { state.key = key; state.stable = 1; }
+      return state.stable >= 3;
+    }, null, { timeout: 10_000, polling: 'raf' });
+    bounded(await inspect(page), 'delayed-candidates-final');
+    await page.evaluate(() => { window.__delayFloatingCandidates = false; });
     await page.setViewportSize({ width: 1440, height: 440 });
     await page.waitForFunction(() => Math.abs(document.getElementById('graph').getBoundingClientRect().height - 323) < 1);
     for (const [name, x, y] of [['centre', 0.5, 0.5], ['top-left', 0, 0], ['top-right', 1, 0], ['bottom-left', 0, 1], ['bottom-right', 1, 1], ['top-centre', 0.5, 0], ['bottom-centre', 0.5, 1]]) await runCase(`short-${name}`, x, y);
