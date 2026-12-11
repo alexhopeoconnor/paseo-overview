@@ -6,19 +6,35 @@ export interface FloatingCardPositioner {
   dispose(): void;
 }
 
-/** Owns browser positioning only; React owns the card, its content and accessibility. */
+const INSET = 12;
+
+/**
+ * Owns browser positioning only; React owns the card, its content and accessibility.
+ *
+ * The card is the non-shrinking measured item in a graph-sized flex track. Its
+ * preferred offsets are spacer sizes, so an overflowing stale offset shrinks
+ * while the card keeps its measured block size. An absolute probe reproduces
+ * the old Floating UI score without being the rendered card.
+ */
 export function createFloatingCardPositioner(
   parentValue: unknown,
   cardValue: unknown,
   options?: { onDismiss?: () => void },
 ): FloatingCardPositioner {
   const parent = parentValue as HTMLElement, card = cardValue as HTMLElement;
+  const layer = card.closest<HTMLElement>('[data-testid="overview-details-layer"]');
+  const topSpacer = layer?.querySelector<HTMLElement>('[data-testid="overview-details-top-spacer"]');
+  const leftSpacer = layer?.querySelector<HTMLElement>('[data-testid="overview-details-left-spacer"]');
+  if (!layer || !topSpacer || !leftSpacer) throw new Error("Overview details require its bounded flex track.");
   const previousRole = card.getAttribute("role"), previousLabel = card.getAttribute("aria-label");
-  const previousStyle = { position: card.style.position, left: card.style.left, top: card.style.top,
-    maxWidth: card.style.maxWidth, maxHeight: card.style.maxHeight,
-    minWidth: card.style.minWidth, minHeight: card.style.minHeight, boxSizing: card.style.boxSizing };
-  const initialStyle = getComputedStyle(card);
-  const preferredMaxWidth = initialStyle.maxWidth, preferredMaxHeight = initialStyle.maxHeight;
+  const previousStyle = { visibility: card.style.visibility, boxSizing: card.style.boxSizing,
+    minWidth: card.style.minWidth, minHeight: card.style.minHeight };
+  const previousSpacers = { top: topSpacer.style.height, left: leftSpacer.style.width };
+  const probe = document.createElement("div");
+  probe.setAttribute("aria-hidden", "true");
+  Object.assign(probe.style, { position: "absolute", top: "0", left: "0", visibility: "hidden",
+    pointerEvents: "none", boxSizing: "border-box" });
+  layer.appendChild(probe);
   card.setAttribute("role", "dialog");
   card.setAttribute("aria-label", "Agent details");
   let anchor: Rect | null = null, disposed = false, generation = 0;
@@ -28,23 +44,21 @@ export function createFloatingCardPositioner(
     const sx = parent.offsetWidth ? bounds.width / parent.offsetWidth : 1;
     const sy = parent.offsetHeight ? bounds.height / parent.offsetHeight : 1;
     return { bounds, sx, sy, usable: {
-      x: bounds.x + (parent.clientLeft + 12) * sx,
-      y: bounds.y + (parent.clientTop + 12) * sy,
-      width: Math.max(0, parent.clientWidth - 24) * sx,
-      height: Math.max(0, parent.clientHeight - 24) * sy,
+      x: bounds.x + (parent.clientLeft + INSET) * sx,
+      y: bounds.y + (parent.clientTop + INSET) * sy,
+      width: Math.max(0, parent.clientWidth - INSET * 2) * sx,
+      height: Math.max(0, parent.clientHeight - INSET * 2) * sy,
     } };
   };
-  const cardMetrics = () => {
-    const bounds = card.getBoundingClientRect(), style = getComputedStyle(card);
-    const cssWidth = parseFloat(style.width) || card.offsetWidth || 1;
-    const cssHeight = parseFloat(style.height) || card.offsetHeight || 1;
+  const probeMetrics = () => {
+    const bounds = probe.getBoundingClientRect(), style = getComputedStyle(probe);
+    const cssWidth = parseFloat(style.width) || probe.offsetWidth || 1;
+    const cssHeight = parseFloat(style.height) || probe.offsetHeight || 1;
     const sx = bounds.width / cssWidth || 1, sy = bounds.height / cssHeight || 1;
-    // Measure the actual CSS positioning origin. This includes offset-parent
-    // borders, scroll, and scale instead of assuming it shares the graph origin.
     return { bounds, sx, sy, originX: bounds.x - (parseFloat(style.left) || 0) * sx,
       originY: bounds.y - (parseFloat(style.top) || 0) * sy };
   };
-  const clampBounds = (metrics: ReturnType<typeof cardMetrics>, usable: { x: number; y: number; width: number; height: number }) => {
+  const clampBounds = (metrics: ReturnType<typeof probeMetrics>, usable: { x: number; y: number; width: number; height: number }) => {
     const minX = (usable.x - metrics.originX) / metrics.sx;
     const minY = (usable.y - metrics.originY) / metrics.sy;
     const maxX = Math.max(minX, (usable.x + usable.width - metrics.bounds.width - metrics.originX) / metrics.sx);
@@ -59,47 +73,19 @@ export function createFloatingCardPositioner(
         bounds.y + (parent.clientTop + current.y) * sy, current.width * sx, current.height * sy);
     },
   };
-  /**
-   * Apply the current graph limits and clamp the visible card's CSS origin
-   * synchronously. Called before async candidate scoring and directly on graph
-   * resize, so a stale card never remains outside the new usable box.
-   */
-  const clampCurrent = (): boolean => {
-    if (disposed || !anchor) return false;
-    const { usable } = graphBounds(), current = cardMetrics();
-    if (!usable.width || !usable.height) { card.style.visibility = "hidden"; return false; }
-    // Preserve the screen's preferred percentage limits while guaranteeing the
-    // border box fits this graph even with a different offset parent or zoom.
-    const maxWidth = `${usable.width / current.sx}px`, maxHeight = `${usable.height / current.sy}px`;
-    const widthLimit = preferredMaxWidth === "none" ? maxWidth : `min(${preferredMaxWidth}, ${maxWidth})`;
-    const heightLimit = preferredMaxHeight === "none" ? maxHeight : `min(${preferredMaxHeight}, ${maxHeight})`;
-    let metrics = current;
-    if (card.style.maxWidth !== widthLimit || card.style.maxHeight !== heightLimit) {
-      card.style.maxWidth = widthLimit;
-      card.style.maxHeight = heightLimit;
-      metrics = cardMetrics();
-    }
-    const immediateBounds = clampBounds(metrics, usable);
-    const currentLeft = parseFloat(card.style.left) || 0, currentTop = parseFloat(card.style.top) || 0;
-    const immediateLeft = Math.max(immediateBounds.minX, Math.min(immediateBounds.maxX, currentLeft));
-    const immediateTop = Math.max(immediateBounds.minY, Math.min(immediateBounds.maxY, currentTop));
-    if (immediateLeft !== currentLeft || immediateTop !== currentTop) {
-      card.style.left = `${immediateLeft}px`;
-      card.style.top = `${immediateTop}px`;
-    }
-    return true;
-  };
   const position = () => {
     if (disposed || !anchor) return;
     const token = ++generation;
-    if (!clampCurrent()) return;
+    const rect = card.getBoundingClientRect();
+    probe.style.width = `${card.offsetWidth || rect.width}px`;
+    probe.style.height = `${card.offsetHeight || rect.height}px`;
     const placements: Placement[] = [preferred, ...(["right", "left", "top", "bottom"] as Placement[]).filter(side => side !== preferred)];
-    void Promise.all(placements.map(placement => computePosition(virtual, card, {
+    void Promise.all(placements.map(placement => computePosition(virtual, probe, {
       strategy: "absolute", placement,
-      middleware: [offset(12), flip({ boundary: parent, padding: 12 }), shift({ boundary: parent, padding: 12, crossAxis: true })],
+      middleware: [offset(INSET), flip({ boundary: parent, padding: INSET }), shift({ boundary: parent, padding: INSET, crossAxis: true })],
     }))).then(results => {
       if (disposed || token !== generation || !anchor) return;
-      const { usable } = graphBounds(), metrics = cardMetrics();
+      const { usable } = graphBounds(), metrics = probeMetrics();
       // Clamp every candidate BEFORE obstacle scoring. A tall top/bottom card
       // may have no attachment side with enough room; staying inside the graph
       // takes precedence over keeping its original distance from the node.
@@ -123,13 +109,16 @@ export function createFloatingCardPositioner(
       // candidate. Dense graphs still get a usable card with explicit dismissal.
       const result = bounded.reduce((best, next) => obstruction(next) < obstruction(best) ? next : best);
       preferred = result.placement;
-      card.style.left = `${result.x}px`; card.style.top = `${result.y}px`;
+      // The track content starts one INSET inside the graph. A preferred offset
+      // below that is already at the safe edge, so the spacer stays empty.
+      topSpacer.style.height = `${Math.max(0, result.y - INSET)}px`;
+      leftSpacer.style.width = `${Math.max(0, result.x - INSET)}px`;
       card.style.visibility = "visible";
       card.dataset.overviewPlacement = result.placement;
     }).catch(() => {
-      // Layout can disappear during a host navigation. A later observed size
-      // or anchor update retries positioning; never strand an unhandled task.
-      if (!disposed && token === generation) card.style.visibility = "hidden";
+      // A flex item without a resolved placement is still bounded at the track
+      // start. Keep it visible rather than stranding an unhandled task.
+      if (!disposed && token === generation) card.style.visibility = "visible";
     });
   };
   const onKey = (event: KeyboardEvent) => {
@@ -137,31 +126,29 @@ export function createFloatingCardPositioner(
     if (event.key !== "Escape" || event.defaultPrevented || !options?.onDismiss) return;
     event.preventDefault(); event.stopPropagation(); options.onDismiss();
   };
-  card.style.position = "absolute";
-  if (initialStyle.left === "auto") card.style.left = "0px";
-  if (initialStyle.top === "auto") card.style.top = "0px";
   card.style.boxSizing = "border-box"; card.style.minWidth = "0"; card.style.minHeight = "0";
   card.style.visibility = "hidden";
   card.addEventListener("keydown", onKey);
   const cleanup = autoUpdate(virtual, card, position, { animationFrame: false });
-  // autoUpdate's virtual reference has no real element to observe. Watch the
-  // graph host directly so a resize clamps the visible card synchronously,
-  // before the async placement candidates run.
-  const resizeObserver = typeof ResizeObserver === "function"
-    ? new ResizeObserver(() => { clampCurrent(); })
-    : null;
-  resizeObserver?.observe(parent);
   return {
     update(next) {
       if (disposed) return;
       if (!next) { anchor = null; generation++; card.style.visibility = "hidden"; return; }
       if (anchor && next.x === anchor.x && next.y === anchor.y && next.width === anchor.width && next.height === anchor.height) return;
-      anchor = { ...next }; position();
+      anchor = { ...next };
+      // The flex track paints a bounded card before the async score resolves;
+      // the first available frame is never the previously stale absolute box.
+      card.style.visibility = "visible";
+      position();
     },
     dispose() {
       if (disposed) return;
-      disposed = true; generation++; cleanup(); resizeObserver?.disconnect(); card.removeEventListener("keydown", onKey);
+      disposed = true; generation++; cleanup(); card.removeEventListener("keydown", onKey);
+      probe.remove();
       Object.assign(card.style, previousStyle);
+      topSpacer.style.height = previousSpacers.top;
+      leftSpacer.style.width = previousSpacers.left;
+      delete card.dataset.overviewPlacement;
       if (previousRole === null) card.removeAttribute("role"); else card.setAttribute("role", previousRole);
       if (previousLabel === null) card.removeAttribute("aria-label"); else card.setAttribute("aria-label", previousLabel);
     },

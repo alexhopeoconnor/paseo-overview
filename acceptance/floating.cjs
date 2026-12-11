@@ -58,6 +58,25 @@ function bounded(value, label) {
       cases.push({ name, ...value });
     };
     await runCase('tall-centre', 0.5, 0.5);
+    // Read both boxes in the same task that shrinks the host. Observers and
+    // the asynchronous placement calculation cannot repair this sample.
+    const immediate = await page.evaluate(() => {
+      const graph = document.getElementById('graph');
+      const card = document.getElementById('card');
+      const previousHeight = graph.style.height;
+      graph.style.height = '300px';
+      const bounds = element => {
+        const { x, y, width, height } = element.getBoundingClientRect();
+        return { x, y, width, height };
+      };
+      const measurement = { graph: bounds(graph), card: bounds(card) };
+      graph.style.height = previousHeight;
+      return measurement;
+    });
+    assert.equal(immediate.graph.height, 300);
+    assert.ok(immediate.card.height > 0);
+    bounded(immediate, 'immediate-host-resize');
+    cases.push({ name: 'immediate-host-resize', ...immediate });
     await page.setViewportSize({ width: 1440, height: 440 });
     // The card is already open when the viewport shrinks. Wait for the
     // positioner's asynchronous clamp to settle instead of assuming one frame.

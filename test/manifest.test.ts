@@ -15,7 +15,7 @@ describe("Overview plugin admission", () => {
   it("keeps the reviewed manifest identity", () => {
     expect(manifest.id).toBe("overview");
     expect(manifest.name).toBe("Overview");
-    expect(metadata.version).toBe("0.12.5");
+    expect(metadata.version).toBe("0.12.6");
   });
 
   it("admits the exact 0.21.1 host alongside every previously accepted target", () => {

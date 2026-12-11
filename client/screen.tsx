@@ -351,7 +351,15 @@ export function OverviewScreen(props: OverviewScreenProps) {
         </View> : null}
         {loading ? <View pointerEvents="none" style={styles.loading}><Text accessibilityLiveRegion="polite" style={{ color: theme.muted, fontSize: 12 }}>Loading host activity…</Text></View> : null}
         {empty ? <View pointerEvents="none" style={styles.empty}><Text style={{ color: theme.foreground, fontSize: 17 }}>{allOffline ? "No connected hosts" : "Your projects will appear here"}</Text></View> : null}
-        {selected ? <View ref={card} testID="overview-details-popover" style={[styles.card, { backgroundColor: theme.surface, borderColor: theme.border }]}>{detailsFor(theme)}</View> : null}
+        <View pointerEvents="box-none" testID="overview-details-layer" style={styles.detailsLayer}>
+          {selected ? <View pointerEvents="box-none" style={styles.detailsColumn}>
+            <View testID="overview-details-top-spacer" pointerEvents="none" style={styles.detailsTopSpacer} />
+            <View pointerEvents="box-none" style={styles.detailsRow}>
+              <View testID="overview-details-left-spacer" pointerEvents="none" style={styles.detailsLeftSpacer} />
+              <View ref={card} testID="overview-details-popover" style={[styles.card, { backgroundColor: theme.surface, borderColor: theme.border }]}>{detailsFor(theme)}</View>
+            </View>
+          </View> : null}
+        </View>
       </> : <NativeOverview model={view.model} theme={theme} presentation={presentation} onAction={dispatch}
         emptyMessage={noProjectsSelected ? "No projects selected" : undefined}
         onShowAll={noProjectsSelected ? showAllProjects : undefined} />}
@@ -371,5 +379,10 @@ const styles = StyleSheet.create({
   loading: { position: "absolute", top: 12, left: 20 },
   empty: { position: "absolute", top: "40%", left: 20, right: 20, alignItems: "center" },
   emptyAction: { minHeight: 44, minWidth: 44, justifyContent: "center", paddingHorizontal: 10 },
-  card: { position: "absolute", top: 8, left: 8, width: 304, maxWidth: "94%", maxHeight: "85%", borderWidth: 1, borderRadius: 16, overflow: "hidden", zIndex: 20, boxShadow: "0 12px 36px #0000001c" },
+  detailsLayer: { position: "absolute", top: 0, right: 0, bottom: 0, left: 0, zIndex: 20 },
+  detailsColumn: { flex: 1, minWidth: 0, minHeight: 0, padding: 12, flexDirection: "column" },
+  detailsTopSpacer: { flexGrow: 0, flexShrink: 1, minHeight: 0 },
+  detailsRow: { flexGrow: 0, flexShrink: 0, maxHeight: "100%", minHeight: 0, flexDirection: "row", alignItems: "flex-start", alignSelf: "stretch" },
+  detailsLeftSpacer: { flexGrow: 0, flexShrink: 1, minWidth: 0 },
+  card: { position: "relative", width: 304, maxWidth: "100%", maxHeight: "100%", flexShrink: 0, borderWidth: 1, borderRadius: 16, overflow: "hidden", zIndex: 20, boxShadow: "0 12px 36px #0000001c" },
 });

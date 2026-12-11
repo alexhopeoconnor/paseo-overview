@@ -4,6 +4,23 @@ const shell = document.getElementById("shell")!;
 const area = document.getElementById("area")!;
 const graph = document.getElementById("graph")!;
 const card = document.getElementById("card")!;
+// Match the split View: a graph-sized flex track with a shrinkable preferred
+// offset and a non-shrinking measured card.
+const layer = document.createElement("div");
+layer.dataset.testid = "overview-details-layer";
+layer.style.cssText = "position:absolute;inset:0;pointer-events:none";
+const column = document.createElement("div");
+column.style.cssText = "position:absolute;inset:0;padding:12px;display:flex;flex-direction:column;min-height:0";
+const topSpacer = document.createElement("div");
+topSpacer.dataset.testid = "overview-details-top-spacer";
+topSpacer.style.cssText = "flex:0 1 auto;min-height:0";
+const row = document.createElement("div");
+row.style.cssText = "flex:0 0 auto;max-height:100%;min-height:0;display:flex;flex-direction:row;align-items:flex-start;align-self:stretch";
+const leftSpacer = document.createElement("div");
+leftSpacer.dataset.testid = "overview-details-left-spacer";
+leftSpacer.style.cssText = "flex:0 1 auto;min-width:0";
+graph.appendChild(layer); layer.append(column); column.append(topSpacer, row); row.append(leftSpacer, card);
+card.style.cssText += ";position:relative;top:auto;left:auto;width:304px;max-width:100%;max-height:100%;flex:0 0 auto;overflow:hidden;display:flex;flex-direction:column";
 const state = { dismissals: 0, backgroundEscapes: 0 };
 let zoom = 1;
 let positioner = createFloatingCardPositioner(graph, card, { onDismiss() {
@@ -58,10 +75,10 @@ function visible(): Promise<void> {
     await visible();
   },
   stalePosition(x: number, y: number) {
-    // Reproduce the installed stale box: move the visible card out of the new
-    // graph, then trigger a position update and measure synchronously before
-    // Floating UI's async candidate resolution.
-    card.style.top = `${(parseFloat(card.style.top) || 0) + 100}px`;
+    // Reproduce the installed stale box: overstate the preferred spacer, then
+    // trigger a position update and measure synchronously before Floating UI's
+    // async candidate resolution. The non-shrinking card must stay bounded.
+    topSpacer.style.height = `${(parseFloat(topSpacer.style.height) || 0) + 100}px`;
     positioner.update(anchor(x, y));
     const g = graph.getBoundingClientRect(), c = card.getBoundingClientRect();
     return {
