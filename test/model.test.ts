@@ -2,9 +2,9 @@ import { describe, expect, it } from "vitest";
 import { appearancePolicy, appearancePalettes, resolvedOverviewTheme } from "../client/appearance-policy";
 import { buildOwnershipIndex, displayId, normalise } from "../client/normalize";
 import { canRetainSelection, initialPresentation, reconcilePresentation, reducePresentation } from "../client/presentation";
-import { createProjectView, projectView } from "../client/project-filter";
+import { createProjectView, logicalProjectGroups, projectView } from "../client/project-filter";
 import { composeHostSnapshots, emptyOverviewModel, hostForDisplayId, isHostAuthoritative } from "../shared/hosts";
-import type { OverviewCommunication, OverviewEvent, OverviewModel } from "../shared/model";
+import type { OverviewCommunication, OverviewEvent, OverviewModel, OverviewProject } from "../shared/model";
 import type { AgentRecord, RosterState, WorkspaceRecord } from "../shared/observation";
 import type { OverviewTheme } from "../shared/renderer";
 import { getProjectIconRpc, getRosterRpc } from "../shared/rpc";
@@ -539,6 +539,61 @@ describe("project filtering", () => {
     expect(allSecond.model.nodes).toBe(allFirst.model.nodes);
     expect(allSecond.visibleNodeIds).toBe(allFirst.visibleNodeIds);
     expect(allSecond.model.events.map(item => item.id)).toEqual(["e1"]);
+  });
+});
+
+describe("logical project grouping", () => {
+  const project = (hostId: string, id: string, logicalGroupId?: string | null): OverviewProject => ({
+    id: displayId(hostId, "project", id), hostId, projectId: id, name: id, workspaceIds: [],
+    ...(logicalGroupId ? { logicalGroupId } : {}),
+  });
+
+  it("preserves optional logical membership without replacing project identities", () => {
+    const result = normalise({
+      hostId, projects: [
+        { projectId: "one", projectDisplayName: "One", logicalGroupId: "group:infra" },
+        { projectId: "two", projectDisplayName: "Two", logicalGroupId: "group:infra" },
+        { projectId: "plain", projectDisplayName: "Plain", logicalGroupId: null },
+        { projectId: "empty", projectDisplayName: "Empty", logicalGroupId: "" },
+      ],
+      workspaces: [], agents: [], rosters: new Map(), icons: new Map(), events: [],
+      connection: "connected", revision: 1,
+    });
+    expect(result.projects.map(item => item.id)).toEqual([
+      displayId(hostId, "project", "one"), displayId(hostId, "project", "two"),
+      displayId(hostId, "project", "plain"), displayId(hostId, "project", "empty"),
+    ]);
+    expect(result.projects.map(item => item.logicalGroupId)).toEqual(["group:infra", "group:infra", undefined, undefined]);
+  });
+
+  it("groups only valid multi-member ids and keeps every member project ID", () => {
+    const groups = logicalProjectGroups([
+      project("one", "a", "group:infra"),
+      project("two", "b", "group:infra"),
+      project("one", "solo", "group:solo"),
+      project("one", "ambiguous-a", "ambiguous"),
+      project("one", "ambiguous-b", "ambiguous"),
+      project("one", "plain"),
+      project("two", "travel", "group:travel"),
+      project("one", "c", "group:travel"),
+    ]);
+    expect(groups).toEqual([
+      { id: "group:infra", projectIds: [displayId("one", "project", "a"), displayId("two", "project", "b")], hostIds: ["one", "two"] },
+      { id: "group:travel", projectIds: [displayId("two", "project", "travel"), displayId("one", "project", "c")], hostIds: ["one", "two"] },
+    ]);
+    expect(groups.flatMap(group => group.projectIds)).not.toContain("group:infra");
+  });
+
+  it("filters by member project IDs, never by the logical group ID", () => {
+    const model: OverviewModel = {
+      hosts: [{ id: "one", label: "One", connection: "connected", readiness: { projects: true, workspaces: true, agents: true } }],
+      revision: 1, events: [], edges: [], nodes: [], workspaces: [],
+      projects: [project("one", "a", "group:infra"), project("two", "b", "group:infra")],
+    };
+    const members = logicalProjectGroups(model.projects)[0]!.projectIds;
+    expect(projectView(model, members).model.projects.map(item => item.id)).toEqual(members);
+    expect(projectView(model, ["group:infra"]).model.projects).toEqual([]);
+    expect(projectView(model, ["group:infra"]).unavailableProjectIds).toEqual(["group:infra"]);
   });
 });
 

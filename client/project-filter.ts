@@ -13,6 +13,33 @@ const NO_EDGES: readonly OverviewEdge[] = [];
 const NO_EVENTS: readonly OverviewEvent[] = [];
 const NO_UNAVAILABLE: readonly string[] = [];
 
+/** A host-provided logical group. Member project IDs remain the only filter identity. */
+export interface OverviewLogicalGroup {
+  id: string;
+  projectIds: readonly string[];
+  hostIds: readonly string[];
+}
+
+/**
+ * Projects sharing a valid logicalGroupId become one display group only when
+ * at least two projects are present. No synthetic project ID is introduced.
+ */
+export function logicalProjectGroups(projects: readonly OverviewProject[]): readonly OverviewLogicalGroup[] {
+  const groups = new Map<string, { projectIds: string[]; hostIds: Set<string> }>();
+  for (const project of projects) {
+    const id = project.logicalGroupId;
+    if (typeof id !== "string" || id.length === 0) continue;
+    const group = groups.get(id) ?? { projectIds: [], hostIds: new Set<string>() };
+    if (!group.projectIds.includes(project.id)) group.projectIds.push(project.id);
+    group.hostIds.add(project.hostId);
+    groups.set(id, group);
+  }
+  return [...groups.entries()]
+    .filter(([, group]) => group.hostIds.size >= 2 && group.hostIds.size === group.projectIds.length)
+    .map(([id, group]) => ({ id, projectIds: group.projectIds, hostIds: [...group.hostIds].sort() }))
+    .sort((left, right) => left.id.localeCompare(right.id));
+}
+
 /** The host of a per-host Unassigned scope ID, without decoding arbitrary text. */
 export function unassignedProjectHost(id: string): string | undefined {
   const host = hostForDisplayId(id);

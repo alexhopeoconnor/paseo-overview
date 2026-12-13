@@ -53,6 +53,11 @@ export interface OverviewProject {
   projectId: string;
   name: string;
   iconUrl?: string;
+  /**
+   * Optional host-provided logical membership. It is display-only and never
+   * replaces `id`, `projectId` or the member's workspace scope.
+   */
+  logicalGroupId?: string;
   workspaceIds: readonly string[];
 }
 

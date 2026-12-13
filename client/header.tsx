@@ -1,5 +1,5 @@
 import { Icon, Modal } from "@getpaseo/plugin/client/ui";
-import { forwardRef, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { forwardRef, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement } from "react";
 import { Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import type { OverviewHostState, OverviewHostSummary, OverviewModel } from "../shared/model";
 import {
@@ -12,7 +12,7 @@ import type { OverviewAppearance } from "../shared/settings";
 import { unreadFinished, hasError, needsInput } from "./status";
 import { scopedNodes } from "./presentation";
 import { buildOwnershipIndex } from "./normalize";
-import { projectView, unassignedProjectHost } from "./project-filter";
+import { logicalProjectGroups, projectView, unassignedProjectHost } from "./project-filter";
 
 export interface OverviewHeaderProps {
   /** The complete catalogue for the current host filter. */
@@ -156,6 +156,7 @@ export function OverviewHeader({
   const appearanceTrigger = useRef<View | null>(null), menu = useRef<View | null>(null);
   const fallbackView = useMemo(() => projectView(model, null), [model]);
   const view = suppliedView ?? fallbackView;
+  const logicalGroups = useMemo(() => logicalProjectGroups(model.projects), [model.projects]);
   const { scope, motion } = presentation;
   const nodes = scopedNodes(view.model, scope);
   const ownership = useMemo(() => buildOwnershipIndex(view.model), [view.model]);
@@ -271,6 +272,15 @@ export function OverviewHeader({
       ? new Set(filterChoices.map(choice => choice.key))
       : new Set(filterDraft);
     if (next.has(key)) next.delete(key); else next.add(key);
+    setFilterAutomatic(false);
+    setFilterDraft(next);
+  };
+  const toggleFilterGroup = (members: readonly string[]) => {
+    const next = filterAutomatic
+      ? new Set(filterChoices.map(choice => choice.key))
+      : new Set(filterDraft);
+    const all = members.every(id => next.has(id));
+    for (const id of members) if (all) next.delete(id); else next.add(id);
     setFilterAutomatic(false);
     setFilterDraft(next);
   };
@@ -398,11 +408,33 @@ export function OverviewHeader({
         selected={presentation.hostFilter === choice.id} onPress={() => chooseHost(choice.id)} />;
     }),
   ];
-  const filterRowElements = filterRows.map(choice => <MenuChoice key={choice.key} theme={theme} compact={compact}
-    testID={`overview-project-filter-option-${choice.key}`}
-    label={choice.label} detail={choice.detail} role="checkbox"
-    checked={filterAutomatic || filterDraft.has(choice.key)}
-    onPress={() => toggleFilterChoice(choice.key)} />);
+  const filterRowElements = useMemo(() => {
+    const rows: ReactElement[] = [];
+    const grouped = new Set<string>();
+    for (const group of logicalGroups) {
+      const members = filterRows.filter(choice => group.projectIds.includes(choice.key));
+      if (!members.length) continue;
+      rows.push(<MenuChoice key={`group:${group.id}`} theme={theme} compact={compact}
+        testID={`overview-project-filter-group-${group.id}`}
+        label={`Linked projects · ${[...new Set(members.map(member => member.label))].join(", ")}`} detail={`${group.hostIds.length} hosts`} role="checkbox"
+        checked={group.projectIds.every(id => filterAutomatic || filterDraft.has(id))}
+        onPress={() => toggleFilterGroup(group.projectIds)} />);
+      for (const member of members) {
+        grouped.add(member.key);
+        rows.push(<MenuChoice key={member.key} theme={theme} compact={compact}
+          testID={`overview-project-filter-option-${member.key}`}
+          label={member.label} detail={member.detail} role="checkbox"
+          checked={filterAutomatic || filterDraft.has(member.key)}
+          onPress={() => toggleFilterChoice(member.key)} />);
+      }
+    }
+    for (const choice of filterRows) if (!grouped.has(choice.key)) rows.push(<MenuChoice key={choice.key} theme={theme} compact={compact}
+      testID={`overview-project-filter-option-${choice.key}`}
+      label={choice.label} detail={choice.detail} role="checkbox"
+      checked={filterAutomatic || filterDraft.has(choice.key)}
+      onPress={() => toggleFilterChoice(choice.key)} />);
+    return rows;
+  }, [filterRows, logicalGroups, filterAutomatic, filterDraft, theme, compact]);
   const filterPanel = <View ref={menu} testID="overview-project-filter-menu"
     style={[compact ? styles.modalFilter : [styles.menuPanel, styles.filterPanel], { borderColor: theme.border, backgroundColor: theme.surface }]}>
     <TextInput testID="overview-project-filter-search" value={filterSearch} onChangeText={setFilterSearch}

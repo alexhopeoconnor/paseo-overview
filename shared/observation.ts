@@ -17,6 +17,11 @@ export interface WorkspaceRecord {
 export interface ProjectRecord {
   projectId: string; projectDisplayName: string;
   projectIconRevision?: string; projectCustomIconRevision?: string | null;
+  /**
+   * Optional host-owned logical grouping. Members keep their own project and
+   * workspace identities; Overview uses this only for passive display.
+   */
+  logicalGroupId?: string | null;
 }
 export interface NativeRecord {
   id: string; parentAgentId: string; parentSubagentId?: string | null;

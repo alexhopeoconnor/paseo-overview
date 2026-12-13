@@ -138,12 +138,17 @@ export function normalise(input: {
     hostId, nodes, edges, events: input.events, connection: input.connection,
     freshness: input.freshness ?? "current", revision: input.revision,
     readiness: input.readiness ? { ...input.readiness } : { projects: true, workspaces: true, agents: true },
-    projects: [...projects.values()].map(project => ({
-      id: displayId(hostId, "project", project.projectId), hostId, projectId: project.projectId,
-      name: project.projectDisplayName, iconUrl: input.icons.get(project.projectId),
-      workspaceIds: input.workspaces.filter(workspace => workspace.projectId === project.projectId)
-        .map(workspace => displayId(hostId, "workspace", workspace.id)),
-    })),
+    projects: [...projects.values()].map(project => {
+      const logicalGroupId = typeof project.logicalGroupId === "string" && project.logicalGroupId.length > 0
+        ? project.logicalGroupId : undefined;
+      return {
+        id: displayId(hostId, "project", project.projectId), hostId, projectId: project.projectId,
+        name: project.projectDisplayName, iconUrl: input.icons.get(project.projectId),
+        ...(logicalGroupId ? { logicalGroupId } : {}),
+        workspaceIds: input.workspaces.filter(workspace => workspace.projectId === project.projectId)
+          .map(workspace => displayId(hostId, "workspace", workspace.id)),
+      };
+    }),
     workspaces: input.workspaces.map(workspace => {
       const id = displayId(hostId, "workspace", workspace.id);
       const known = workspace.projectId ? projects.get(workspace.projectId) : undefined;
