@@ -277,10 +277,10 @@ committed transform.
 
 ## Host requirements
 
-The manifest admits the exact stable cores `0.17.6`, `0.19.0`, `0.21.1` and
-`0.21.2`, so a `0.21.2-workstation.N` host is admitted through its stable core.
+The manifest admits the exact stable cores `0.17.6`, `0.19.0`, `0.21.1`,
+`0.21.2` and `0.21.5`, so a `0.21.5-workstation.N` host is admitted through its stable core.
 Admission is not capability support. The plugin uses the public plugin SDK; its
-development pin remains `0.16.1`, and its `zod` 4.6.7 already matches the v0.21.2
+development pin remains `0.16.1`, and its `zod` 4.6.7 already matches the v0.21.5
 plugin peer. Two maintained host additions are used:
 
 - `paseo.projects.getIcon(projectId)` returning the effective project icon.
@@ -310,13 +310,12 @@ and `projects.getIcon` bytes must come from the current host client, and an icon
 revision must replace the cached bytes. Real host removal must release those
 subscriptions and must not replay the old host. The exact packaged-plugin runner
 remains `acceptance/packaged.cjs`; set `OVERVIEW_EXPECT_RUNTIME_VERSION` to the
-selected `0.21.2-workstation.N` package and use `required` for chat previews and
+selected `0.21.5-workstation.N` package and use `required` for chat previews and
 client approval on that host.
 
-Rollback compatibility: retained `0.12.7` admits `0.21.1` but not `0.21.2`;
-retained `0.12.2` stops at `0.19.x`. On a `0.21.2` host, roll the host package
-back before selecting either payload, or prepare a separately reviewed
-`0.21.2`-admitted rollback payload. Plugin `0.12.8` admits both host cores.
+For rollback, restore the 0.21.2 host before selecting the retained 0.12.8
+payload. Version 0.12.9 accepts both host cores. Verify the exact package and
+plugin pair before switching a live host.
 
 ## Installation
 

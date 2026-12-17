@@ -15,14 +15,15 @@ describe("Overview plugin admission", () => {
   it("keeps the reviewed manifest identity", () => {
     expect(manifest.id).toBe("overview");
     expect(manifest.name).toBe("Overview");
-    expect(metadata.version).toBe("0.12.8");
+    expect(metadata.version).toBe("0.12.9");
   });
 
-  it("admits the exact 0.21.1 and 0.21.2 hosts alongside every previously accepted target", () => {
+  it("admits the exact 0.21.1, 0.21.2 and 0.21.5 hosts alongside every previously accepted target", () => {
     // Host admission uses npm semver. These are exact stable cores; the
     // workstation suffix is checked through its stable core by the host.
-    expect(ranges).toEqual(["0.17.6", "0.19.0", "0.21.1", "0.21.2"]);
+    expect(ranges).toEqual(["0.17.6", "0.19.0", "0.21.1", "0.21.2", "0.21.5"]);
     expect(ranges).toContain("0.21.1");
     expect(ranges).toContain("0.21.2");
+    expect(ranges).toContain("0.21.5");
   });
 });

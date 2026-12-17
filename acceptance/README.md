@@ -7,9 +7,9 @@ When a host supplies optional `logicalGroupId` descriptors, the project picker
 shows a display-only group checkbox; selecting it must toggle the original member
 project IDs and leave graph scope, focus and workspace ownership unchanged.
 The manifest test asserts the literal
-`0.17.6 || 0.19.0 || 0.21.1 || 0.21.2` admission range; the host still performs
+`0.17.6 || 0.19.0 || 0.21.1 || 0.21.2 || 0.21.5` admission range; the host still performs
 the semver check, and packaged acceptance remains the evidence that an exact
-`0.21.2-workstation.N` payload is admitted.
+`0.21.5-workstation.N` payload is admitted.
 
 - `renderer.cjs` bundles the actual foreground and perspective-background passes.
   It checks cold loading, grouping, readable nodes, selection, stable depth
@@ -204,10 +204,10 @@ behavior. Set:
 
 For the supported workstation packages, use `required` for chat previews on
 every host. Set client approval to `not-present` on `0.17.6-workstation.2` and
-`required` on `0.19.0-workstation.1`, `0.21.1-workstation.N` and
-`0.21.2-workstation.N`. On the latter hosts the harness exercises the approval
+`required` on `0.19.0-workstation.1`, `0.21.1-workstation.N`, `0.21.2-workstation.N` and
+`0.21.5-workstation.N`. On the latter hosts the harness exercises the approval
 sheet for the exact plugin and serving host in its isolated browser. Select the
-exact `0.21.2-workstation.N` runtime version; the manifest admits `0.21.2`
+exact `0.21.5-workstation.N` runtime version; the manifest admits `0.21.5`
 through its stable core.
 
 Every run requires the expectation values. The harness hashes the package before

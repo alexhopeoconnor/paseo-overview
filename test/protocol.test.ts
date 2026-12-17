@@ -122,7 +122,7 @@ describe("packaged acceptance expectations", () => {
     OVERVIEW_EXPECT_CLIENT_APPROVAL: "required",
   };
 
-  it.each(["0.15.2-alex.10", "0.15.2-workstation.1", "0.16.0-workstation.2", "0.21.1-workstation.1", "0.21.2-workstation.1"])("requires the selected checks independently of runtime branding: %s", runtimeVersion => {
+  it.each(["0.15.2-alex.10", "0.15.2-workstation.1", "0.16.0-workstation.2", "0.21.1-workstation.1", "0.21.2-workstation.1", "0.21.5-workstation.1"])("requires the selected checks independently of runtime branding: %s", runtimeVersion => {
     expect(readExpectation({ ...baseline, OVERVIEW_EXPECT_RUNTIME_VERSION: runtimeVersion })).toEqual({
       runtimeVersion, packageSha256: baseline.OVERVIEW_EXPECT_PACKAGE_SHA256, chatPreviewSettings: "required",
       clientApproval: "required",
