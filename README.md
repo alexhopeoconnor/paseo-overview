@@ -16,12 +16,29 @@ unchecking every project and applying shows **No projects selected**.
 
 Excluded projects remain available in the picker. Empty projects and each host's
 Unassigned area can be selected, and duplicate names include their host. Visible
-counts describe the selected set; Unassigned areas are counted separately. If a
-host supplies the optional `logicalGroupId` on project descriptors, the project
-picker shows a display-only logical-group checkbox above its members. Selecting it
-toggles the original member project IDs; graph identity, focus, workspace
-ownership and filter state still use each member project, never the group ID.
-Overview never writes or republishes the grouping.
+counts describe the selected set; Unassigned areas are counted separately.
+Authoritative `logicalGroupId` metadata gives a logical project one display root,
+with host-labelled project copies beneath it. Workspaces and agents remain under
+their original host project. Same names, paths, repository URLs and icons never
+establish membership. A conflicting group with two projects on one host stays
+separate. A single known or selected member still has a logical root, including
+an empty member; the root uses the name of the first member by stable display ID.
+Member labels retain their own names and icons.
+
+The project count counts each logical root once, plus ungrouped projects. **Host
+copies** counts the actual selected project records; workspace, agent and native
+subagent counts count original identities once. Group hover/focus details show
+known member counts. These are counts for the visible host/filter scope, not a
+claim about undiscovered members elsewhere. Partial, loading, stale and offline
+host coverage is labelled; a missing initial snapshot is not a confirmed zero.
+
+The picker group checkbox toggles exact member project IDs and shows mixed
+selection. Search narrows the rows; a group checkbox still toggles all its known
+members. Apply/Cancel, explicit None and Show all keep their existing semantics.
+An explicit selection follows those project IDs through membership changes; it
+does not automatically select a new member. Show all includes new members.
+Overview never writes or republishes grouping. Logical root IDs are presentation
+identities only; they are never sent to project, workspace or agent APIs.
 Offline projects retain their known state. An explicit selection that is no
 longer available stays identified in the picker until removed or Show all is
 chosen; it never silently becomes All projects.
@@ -29,12 +46,12 @@ chosen; it never silently becomes All projects.
 Applying a changed filter returns to the overview of that selected set. An agent
 selection is retained if still visible, and group expansion preferences survive.
 Focus is independent: clicking a displayed graph still brings it forward, and
-Back returns through workspace/project focus to the filtered overview. Changing
+Back returns through workspace, host project and logical-project focus to the filtered overview. Changing
 the host selection resets the project filter to All projects for those hosts.
 These choices belong to the current client session, not the host-shared appearance
 settings.
 
-Each visible project uses its current icon and name; its actual workspaces,
+Each host project uses its current icon and name; its actual workspaces,
 managed agents and known provider-native subagents branch beneath it. Membership
 follows Paseo IDs, not directory nesting or project names. Ownership routes avoid
 unrelated nodes and labels. Overview draws a dashed parent-delegation link across
@@ -172,8 +189,8 @@ frozen cloud while other hosts continue; returning does not replay missed feeds.
 navigation can still redraw. Background rendering shares the graph's WebGL
 renderer and fails independently, leaving the graph usable if a shader fails.
 
-Phones open a touch graph of collapsed project roots with live icons and activity
-halos. Tap a project, then a workspace, to reveal its connected branches. The
+Phones open a touch graph of collapsed logical-project and ungrouped project roots with live icons and activity
+halos. Tap a logical project to choose its host copy, then a workspace to reveal its connected branches. The
 header follows the current scope, with Back navigation and scoped counts. Agent
 identity, selection and explicit inactive groups match desktop; details open in
 the host modal. The native graph uses React Native views and animation, without
@@ -296,6 +313,18 @@ structured `tool_call.agentMessage` provenance on managed recipient timelines,
 are used when present. Older hosts omit them; Overview keeps those values
 unknown rather than inventing archive, background or message state.
 
+Grouping reads the existing borrowed `paseo.projects.list({ sync: {} })` result
+and `project.update` subscription. The workstation.6 client forwards the full
+project descriptor, including optional grouping metadata. Explicit `null` is
+known ungrouped; omitted metadata is **grouping unknown** in the picker. The
+borrowed API does not expose the daemon's grouping capability or a global group
+roster. Therefore Overview cannot distinguish an unsupported host from one whose
+metadata is unknown, or invent groups with no known project records. A minimal
+future host addition would expose a read-only `groupingSupported?: boolean` in
+the project-list response (including empty lists), preserved by the borrowed
+client API. No host change is required for grouped rendering on workstation.6;
+no host source was changed for this implementation.
+
 The broad manifest SDK requirement does not assert that an unmodified stock
 host provides these additions. The managed deployment lock records exact tested
 host distribution, source revision and package hash. Missing APIs remain visible
@@ -313,9 +342,9 @@ remains `acceptance/packaged.cjs`; set `OVERVIEW_EXPECT_RUNTIME_VERSION` to the
 selected `0.21.5-workstation.N` package and use `required` for chat previews and
 client approval on that host.
 
-For rollback, restore the 0.21.2 host before selecting the retained 0.12.8
-payload. Version 0.12.9 accepts both host cores. Verify the exact package and
-plugin pair before switching a live host.
+For an Overview 0.13.0 rollback on workstation.6, select the retained 0.12.9
+payload on the same host version. The older 0.12.8 payload belongs to the
+0.21.2 host rollback. Verify the exact package and plugin pair before switching.
 
 ## Installation
 

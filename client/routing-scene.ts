@@ -169,7 +169,7 @@ export function prepareRoutingScene(obstacles: readonly Rect[], viewport: Rect, 
     corners = result;
     return result;
   };
-  const visibilityPath = (start: Point, end: Point, useCache: boolean): Point[] | null => {
+  const visibilityPath = (start: Point, end: Point, useCache: boolean, limit = Infinity): Point[] | null => {
     const vertices = [start, end, ...visibleCorners()];
     const count = vertices.length;
     // Directed corner-to-end tests belong to this endpoint pair. Keep their
@@ -185,7 +185,7 @@ export function prepareRoutingScene(obstacles: readonly Rect[], viewport: Rect, 
     // (cost, original index) order, including ties. Allow for roundoff over a
     // path of up to count edges when comparing its straight-line lower bound.
     const remaining = vertices.map(vertex => distance(vertex, end));
-    let ceiling = Infinity;
+    let ceiling = limit;
     const bounded = vertices.every(p => Math.abs(p.x) <= BOUNDED_PRECISION_LIMIT && Math.abs(p.y) <= BOUNDED_PRECISION_LIMIT);
     const costs = new Array<number>(count).fill(Infinity);
     const previous = new Array<number>(count).fill(-1);
@@ -228,7 +228,7 @@ export function prepareRoutingScene(obstacles: readonly Rect[], viewport: Rect, 
       if (cost + remaining[current]! > ceiling) continue;
       for (let next = 0; next < count; next++) {
         if (visited[next]) continue;
-        if (cost >= costs[next]!) continue;
+        if (cost >= costs[next]! || cost + remaining[next]! > ceiling) continue;
         const candidate = cost + step(current, next);
         if (!(candidate < costs[next]!) || candidate + remaining[next]! > ceiling) continue;
         if (clearPair(current, next)) {
@@ -258,7 +258,20 @@ export function prepareRoutingScene(obstacles: readonly Rect[], viewport: Rect, 
       };
       for (const x of xs) consider({ x, y: start.y }, { x, y: end.y });
       for (const y of ys) consider({ x: start.x, y }, { x: end.x, y });
-      return best ?? visibilityPath(start, end, routeCalls > 1);
+      if (best) return best;
+      // On dense layouts, first look within a short detour of the direct
+      // distance. The lower bound excludes only paths longer than this budget.
+      // Fall back to the full search when there is no such path. Preserve the
+      // original cost/index ordering even for exactly tied alternatives.
+      if (safe.length >= 48 && !unsafe.length &&
+          [start, end].every(p => Math.abs(p.x) <= BOUNDED_PRECISION_LIMIT && Math.abs(p.y) <= BOUNDED_PRECISION_LIMIT)) {
+        const direct = distance(start, end);
+        const budget = direct + Math.max(24, direct * 0.12);
+        const near = visibilityPath(start, end, routeCalls > 1, budget);
+        const margin = Math.max(EPSILON, budget * Number.EPSILON * (4 * safe.length + 2) * 8);
+        if (near && near.slice(1).reduce((sum, p, i) => sum + distance(near[i]!, p), 0) < budget - margin) return near;
+      }
+      return visibilityPath(start, end, routeCalls > 1);
     },
   };
 }

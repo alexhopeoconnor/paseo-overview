@@ -1045,8 +1045,9 @@ async function run() {
       after: [...nativeParents].reduce((sum, [id, count]) => sum + (archivedParentIds.has(id) ? 0 : count), 0),
     };
     const archiveRefit = await checkArchiveRefit({ page, client, overviewUrl, workspaceId: denseWorkspace.workspaceId, agents, nativeCounts, output });
-    const multipleHosts = await checkMultipleHosts({ page, cli, env, output, overviewUrl, directory: directories[0], freePort, waitFor, DaemonClient, WebSocket, runtimeVersion: status.version, expectedOfflineErrors, onRemoteShutdown, localClient: client, localAgent: agents[0] });
+    const multipleHosts = await checkMultipleHosts({ page, cli, env, output, overviewUrl, directory: directories[0], freePort, waitFor, DaemonClient, WebSocket, runtimeVersion: status.version, expectedOfflineErrors, onRemoteShutdown, localClient: client, localAgent: agents[0], localProjectId: projectIds[0] });
     fs.writeFileSync(path.join(output, "multi-host.json"), JSON.stringify(multipleHosts, null, 2));
+    assert.ok(!browserRequests.includes("project.grouping.set.request"), "Only the fixture clients can change membership");
     const rollbackDirectory = process.env.OVERVIEW_TEST_ROLLBACK_PLUGIN_DIR;
     const rollbackCoexistence = rollbackDirectory
       ? await checkRollbackCoexistence({ client, page, state, payload, baseline: rollbackDirectory, waitFor, output })

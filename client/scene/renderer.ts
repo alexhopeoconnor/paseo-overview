@@ -1,3 +1,4 @@
+import { logicalProjects, logicalScopeRemoved, logicalProjectScope } from "../logical-projects";
 import * as THREE from "three";
 import type { OverviewEvent, OverviewModel } from "../../shared/model";
 import { hostForDisplayId, isHostAuthoritative, isHostLive } from "../../shared/hosts";
@@ -199,8 +200,10 @@ export function createOverviewRenderer(parentValue: unknown, options: OverviewMo
 
   const anyHostLive = () => model.hosts.some(host => host.connection === "connected");
   const ownerHost = (id: string) => owningHosts.get(id) ?? hostForDisplayId(id) ?? "";
-  const authoritative = (id: string) => isHostAuthoritative(catalog, ownerHost(id));
-  const projectLive = (id: string) => isHostLive(model, ownerHost(id));
+  let logicalGroups = logicalProjects(model);
+  const groupHosts = (id: string) => logicalGroups.find(group => group.id === id)?.members.map(member => member.hostId);
+  const authoritative = (id: string) => groupHosts(id)?.every(host => isHostAuthoritative(catalog, host)) ?? isHostAuthoritative(catalog, ownerHost(id));
+  const projectLive = (id: string) => groupHosts(id)?.some(host => isHostLive(model, host)) ?? isHostLive(model, ownerHost(id));
   const MAX_SEEN_COMMUNICATIONS = 512;
   const SEEN_COMMUNICATION_MS = 5 * 60_000;
   function markCommunicationSeen(id: string, now: number, discard = false): void {
@@ -355,7 +358,11 @@ export function createOverviewRenderer(parentValue: unknown, options: OverviewMo
   function applyFocus(target: OverviewFocus, preserveSelection = false, notify = true): void {
     let next = target;
     if (target && authoritative(target.id) && !layout.nodes.has(target.id)) next = null;
-    if (sameFocus(next, focused)) return;
+    if (sameFocus(next, focused)) {
+      // Refresh membership provenance without moving the camera.
+      focused = next;
+      return;
+    }
     if (!focused && next) rememberFocusAnchors();
     if (!next) focusAnchors.clear();
     for (const cluster of clusters.values()) cluster.simulation = { ...cluster.displayed };
@@ -387,7 +394,8 @@ export function createOverviewRenderer(parentValue: unknown, options: OverviewMo
     }
     if (node.kind === "project" || node.kind === "workspace") {
       setSelection(null);
-      setFocus({ kind: node.kind === "project" && clusters.get(node.id)?.layout.background ? "unassigned" : node.kind, id });
+      setFocus(node.logicalGroup ? logicalProjectScope(logicalGroups.find(group => group.id === id)!)
+        : { kind: node.kind === "project" && clusters.get(node.id)?.layout.background ? "unassigned" : node.kind, id });
     } else {
       // Selection does not change focus or available graph space.
       setSelection(id);
@@ -514,7 +522,7 @@ export function createOverviewRenderer(parentValue: unknown, options: OverviewMo
       for (const member of members) bubbles.hold(member, member === selected);
       held.delete(id);
     }
-    if (focused && authoritative(focused.id) && !layout.nodes.has(focused.id)) applyFocus(null, true, false);
+    if (focused && (focused.kind === "logical-project" ? logicalScopeRemoved(catalog, focused.id, focused.memberHostIds) : authoritative(focused.id)) && !layout.nodes.has(focused.id)) applyFocus(null, true, false);
     if (selected && !selectionAllowed(selected)) setSelection(null);
   }
 
@@ -568,10 +576,10 @@ export function createOverviewRenderer(parentValue: unknown, options: OverviewMo
   }
   function clearHostTransients(hostIds: ReadonlySet<string>): void {
     const nodeIds = new Set(model.nodes.filter(node => hostIds.has(node.hostId)).map(node => node.id));
-    const projectIds = new Set([...clusters.keys()].filter(id => hostIds.has(ownerHost(id))));
+    const projectIds = new Set([...clusters.keys()].filter(id => (groupHosts(id) ?? [ownerHost(id)]).every(host => hostIds.has(host))));
     for (let index = pulses.length - 1; index >= 0; index--) {
       const pulse = pulses[index]!;
-      if (!projectIds.has(pulse.projectId)) continue;
+      if (!nodeIds.has(pulse.nodeId)) continue;
       pulse.light.object.removeFromParent(); pulse.light.object.visible = false;
       pool.push(pulse.light); pulses.splice(index, 1);
     }
@@ -720,9 +728,10 @@ export function createOverviewRenderer(parentValue: unknown, options: OverviewMo
         if (animate && clusterLive && !heldDepth && !structuralTransition) cluster.depth = 1 + (scaleForElevation(cluster.elevation, cluster.depthRange) - 1) * policy.depthStrength;
       }
       let bounds = cluster.layout.bounds;
-      if (foreground && focused?.kind === "workspace") {
-        const workspaceId = focused.id;
-        const branch = cluster.layout.nodes.filter(node => node.id === id || node.id === workspaceId || node.workspaceId === workspaceId);
+      if (foreground && (focused?.kind === "workspace" || focused?.kind === "project" && focused.id !== id)) {
+        const branch = cluster.layout.nodes.filter(node => node.id === id || node.id === focused!.id ||
+          (focused!.kind === "workspace" ? node.workspaceId === focused!.id
+            : ownership.projectByNode.get(node.id) === focused!.id));
         bounds = unionRects(branch.map(node => node.bounds));
       }
       const fit = Math.min((width - 80) / bounds.width, (height - 90) / bounds.height, 1.65);
@@ -763,7 +772,9 @@ export function createOverviewRenderer(parentValue: unknown, options: OverviewMo
         const visual = cluster.nodes.get(node.id)!, count = summaries.get(node.id), agent = agentById.get(node.id);
         const working = clusterLive && (count?.working ?? 0) > 0;
         const score = clusterLive ? nodeScores.get(node.id) ?? 0 : 0;
-        const dimmedBranch = foreground && focused?.kind === "workspace" && node.id !== id && node.id !== focused.id && node.workspaceId !== focused.id;
+        const dimmedBranch = foreground && node.id !== id && node.id !== focused?.id &&
+          (focused?.kind === "workspace" ? node.workspaceId !== focused.id
+            : focused?.kind === "project" && focused.id !== id ? ownership.projectByNode.get(node.id) !== focused.id : false);
         const nodeAlpha = cluster.opacity * (dimmedBranch ? 0.38 : 1);
         const emphasized = ancestry.has(node.id);
         if (presentationChanged) opacityByNode.set(node.id, emphasized ? Math.max(0.85, nodeAlpha) : nodeAlpha);
@@ -783,7 +794,10 @@ export function createOverviewRenderer(parentValue: unknown, options: OverviewMo
           else bubbleNodes.delete(node.id);
         }
         if (animate && clusterLive) visual.phase = (visual.phase + dt * heartbeatBpm(working, score) / 60) % 1;
-        const age = time - (arrivals.get(node.id) ?? -Infinity), arrival = age < 800 ? Math.exp(-age / 240) : 0;
+        // A frame timestamp can predate events admitted during a slow frame.
+        // Negative age would amplify the halo exponentially across the graph.
+        const age = Math.max(0, time - (arrivals.get(node.id) ?? -Infinity));
+        const arrival = age < 800 ? Math.exp(-age / 240) : 0;
         const wave = animate ? Math.max(working ? beat(visual.phase) * 0.35 : 0, arrival) : 0;
         const colour = agent ? statusColour(agent, theme) : count?.errors ? theme.error : count?.waiting ? theme.waiting : working ? theme.working : theme.accent;
         if (visual.colour !== colour) { visual.halo.material.color.set(colour); visual.colour = colour; }
@@ -795,7 +809,7 @@ export function createOverviewRenderer(parentValue: unknown, options: OverviewMo
       for (const edge of cluster.layout.edges) {
         const line = cluster.lines.get(edge.id)!;
         const highlighted = ancestry.has(edge.source) && ancestry.has(edge.target);
-        const reveal = animate ? Math.min(1, (time - cluster.routedAt) / 180) : 1;
+        const reveal = animate ? Math.max(0, Math.min(1, (time - cluster.routedAt) / 180)) : 1;
         if (reveal < 1) continuous = true;
         setLineColour(line, highlighted ? theme.selection ?? selectionColour(theme) : theme.muted);
         line.material.linewidth = highlighted ? 2.1 : 1.35;
@@ -1009,6 +1023,7 @@ export function createOverviewRenderer(parentValue: unknown, options: OverviewMo
       if (disposed || failed) return;
       const next = input.view.model;
       const graphChanged = !sameGraph(model, next);
+      const coverageChanged = !sameGraphRecord(model.hosts, next.hosts);
       const removal = compareAuthoritativeMembership(input.catalog);
       if (graphChanged) {
         const previous = new Map([...model.projects, ...model.workspaces, ...model.nodes].map(node => [node.id, node]));
@@ -1077,6 +1092,7 @@ export function createOverviewRenderer(parentValue: unknown, options: OverviewMo
       if (anyHostLive() !== next.hosts.some(host => host.connection === "connected")) lastTime = 0;
       const agentsChanged = model.nodes !== next.nodes;
       catalog = input.catalog; view = input.view; model = next;
+      if (graphChanged) { logicalGroups = logicalProjects(model); for (const group of logicalGroups) contentDirty.add(group.id); }
       if (agentsChanged) agentById = new Map(model.nodes.map(node => [node.id, node]));
       if (catalogChanged) {
         owningHosts = new Map([...catalog.projects, ...catalog.workspaces, ...catalog.nodes].map(node => [node.id, node.hostId]));
@@ -1085,8 +1101,8 @@ export function createOverviewRenderer(parentValue: unknown, options: OverviewMo
       }
       try {
         if (selected && !selectionAllowed(selected)) setSelection(null);
-        if (graphChanged || protectedGroupChanged || input.refit) rebuildLayout();
-        else if (focused && authoritative(focused.id) && !layout.nodes.has(focused.id)) applyFocus(null, true, false);
+        if (graphChanged || coverageChanged || protectedGroupChanged || input.refit) rebuildLayout();
+        else if (focused && (focused.kind === "logical-project" ? logicalScopeRemoved(catalog, focused.id, focused.memberHostIds) : authoritative(focused.id)) && !layout.nodes.has(focused.id)) applyFocus(null, true, false);
         acceptEvents(); eventsDirty = true;
         if (graphChanged) discardUnavailableCommunications(Date.now());
         requestFrame(input.refit || changedHosts.size > 0);

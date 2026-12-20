@@ -317,7 +317,7 @@ export class GraphOverlay {
       css(item.avatar, { fontSize: `${subordinate ? nodeAppearance.subagent.emojiSize : nodeAppearance.agent.emojiSize}px`, width: `${w}px`, height: `${h}px` });
       text(item.avatar, agent ? agentIdentity(agent.id).emoji : "");
       dataset(item.button, { overviewRole: node.role ?? "", overviewAvatar: item.avatar.textContent ?? "" });
-      dataset(item.button, { overviewKind: node.kind, overviewId: node.id, overviewProject: node.projectId, overviewWorkspace: node.workspaceId ?? "", overviewStatus: agent?.state ?? (completedGroup && members.length && members.every(member => member.state === "finished") ? "finished" : ""), overviewAttention: agent?.attentionReason ?? "" });
+      dataset(item.button, { overviewKind: node.logicalGroup ? "logical-project" : node.kind, overviewId: node.id, overviewProject: node.projectId, overviewWorkspace: node.workspaceId ?? "", overviewStatus: agent?.state ?? (completedGroup && members.length && members.every(member => member.state === "finished") ? "finished" : ""), overviewAttention: agent?.attentionReason ?? "" });
       if (completedGroup) {
         dataset(item.button, { overviewMembers: JSON.stringify(members.map(member => member.id)) });
         attribute(item.button, "aria-expanded", "false");
@@ -338,7 +338,8 @@ export class GraphOverlay {
         css(item.image, { width: `${w * 0.64}px`, height: `${h * 0.64}px`, display: available ? "block" : "none" });
         if (available) text(item.glyph, "");
       } else { item.failedIcon = undefined; attribute(item.image, "src", null); css(item.image, { display: "none" }); }
-      const descendants = node.kind === "project" ? projectMembers.get(node.id) ?? []
+      const descendants = node.logicalGroup ? layout.projects.find(project => project.id === node.id)?.agentIds.flatMap(id => agents.get(id) ? [agents.get(id)!] : []) ?? []
+        : node.kind === "project" ? projectMembers.get(node.id) ?? []
         : node.kind === "workspace" ? workspaceMembers.get(node.id) ?? [] : completedGroup ? members : agent ? [agent] : [];
       const waiting = descendants.filter(child => !hasError(child) && needsInput(child)).length, errors = descendants.filter(hasError).length;
       const active = descendants.filter(child => (!child.freshness || child.freshness === "current") && child.state === "working" && !hasError(child) && !needsInput(child)).length;
@@ -351,9 +352,9 @@ export class GraphOverlay {
       const summary = agent ? statusLabel(agent) : completedGroup
         ? inactiveGroupSummary(inactiveStatusCounts(members))
         : `${active} working · ${waiting} waiting · ${errors} errors · ${unread} unread`;
-      item.summary = summary;
+      item.summary = node.detail ? `${node.detail}\n${summary}` : summary;
       const delegations = this.delegationDescriptions.get(node.id)?.join(". ");
-      attribute(item.button, "aria-label", completedGroup ? `${members.length} inactive subagents; ${summary}. Expand this group.` : `${node.label}, ${node.role ?? node.kind.replace("provider-", "")}, ${summary}. ${agent ? "Show details" : "Focus graph"}.${delegations ? ` ${delegations}.` : ""}`);
+      attribute(item.button, "aria-label", completedGroup ? `${members.length} inactive subagents; ${summary}. Expand this group.` : `${node.label}${node.detail ? `. ${node.detail}` : ""}, ${node.logicalGroup ? "logical project" : node.role ?? node.kind.replace("provider-", "")}, ${summary}. ${agent ? "Show details" : "Focus graph"}.${delegations ? ` ${delegations}.` : ""}`);
     }
     this.updateTheme(this.theme);
   }

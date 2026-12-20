@@ -1,3 +1,5 @@
+import { counted, logicalProjects, memberCoverage } from "./logical-projects";
+import { isHostAuthoritative } from "../shared/hosts";
 import { Icon, Modal } from "@getpaseo/plugin/client/ui";
 import { forwardRef, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement } from "react";
 import { Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
@@ -120,15 +122,15 @@ const ToolbarButton = forwardRef<View, ToolbarButtonProps>(function ToolbarButto
 
 interface MenuChoiceProps {
   theme: OverviewTheme; compact: boolean; testID: string; label: string; detail?: string;
-  selected?: boolean; checked?: boolean; role?: "menuitem" | "radio" | "checkbox"; onPress(): void;
+  selected?: boolean; checked?: boolean | "mixed"; role?: "menuitem" | "radio" | "checkbox"; onPress(): void;
 }
 function MenuChoice({ theme, compact, testID, label, detail, selected, checked, role = "menuitem", onPress }: MenuChoiceProps) {
   const [hover, setHover] = useState(false), [pressed, setPressed] = useState(false);
   const emphasis = theme.selection ?? "#6264dc";
   const checkedRole = role === "radio" || role === "checkbox";
   return <Pressable testID={testID} tabIndex={0} accessibilityRole={role} accessibilityLabel={detail ? `${label}. ${detail}` : label}
-    accessibilityState={checkedRole ? { checked: !!checked } : { selected: !!selected }}
-    aria-checked={checkedRole ? !!checked : undefined} onPress={onPress}
+    accessibilityState={checkedRole ? { checked: checked ?? false } : { selected: !!selected }}
+    aria-checked={checkedRole ? checked ?? false : undefined} onPress={onPress}
     onPressIn={() => setPressed(true)} onPressOut={() => setPressed(false)}
     onHoverIn={() => setHover(true)} onHoverOut={() => setHover(false)}
     style={[styles.menuChoice, {
@@ -139,7 +141,7 @@ function MenuChoice({ theme, compact, testID, label, detail, selected, checked, 
       <Text numberOfLines={1} ellipsizeMode="tail" style={{ color: theme.foreground, fontSize: 13 }}>{label}</Text>
       {detail ? <Text numberOfLines={1} ellipsizeMode="tail" style={{ color: theme.muted, fontSize: 11 }}>{detail}</Text> : null}
     </View>
-    {selected || checked ? <Icon name="Check" size={16} color={emphasis} /> : null}
+    {selected || checked ? <Icon name={checked === "mixed" ? "Minus" : "Check"} size={16} color={emphasis} /> : null}
   </Pressable>;
 }
 
@@ -172,12 +174,16 @@ export function OverviewHeader({
     : scope?.kind === "workspace" ? model.projects.find(item => item.id === workspace?.projectDisplayId) : undefined;
   const labelForHost = (hostId: string) => hostChoices.find(host => host.id === hostId)?.label
     ?? model.hosts.find(host => host.id === hostId)?.label ?? hostId;
-  const projectLabel = scope?.kind === "unassigned" ? "Unassigned"
+  const visibleGroups = useMemo(() => logicalProjects(view.model), [view.model.projects]);
+  const logicalScope = scope?.kind === "logical-project" ? visibleGroups.find(group => group.id === scope.id) : undefined;
+  const projectLabel = logicalScope ? logicalScope.name : scope?.kind === "logical-project" ? "Logical project · unavailable" : scope?.kind === "unassigned" ? "Unassigned"
     : workspace ? `${project?.name ?? workspace.projectName} › ${workspace.name}`
       : project?.name ?? "All projects";
   const hostTriggerLabel = presentation.hostFilter ? labelForHost(presentation.hostFilter) : "All hosts";
   const scopedProject = scope?.kind === "project" ? view.model.projects.find(item => item.id === scope.id) ?? model.projects.find(item => item.id === scope.id) : undefined;
-  const workspaceCount = scopedProject?.workspaceIds.length ?? (scope?.kind === "project" ? 0 : view.model.workspaces.length);
+  const logicalWorkspaceCount = logicalScope ? view.model.workspaces.filter(workspace => logicalScope.members.some(member => member.id === workspace.projectDisplayId)).length : undefined;
+  const workspaceCount = scope?.kind === "logical-project" ? logicalWorkspaceCount ?? 0
+    : scopedProject?.workspaceIds.length ?? (scope?.kind === "project" ? 0 : view.model.workspaces.length);
   const unassignedHostIds = new Set<string>();
   for (const item of view.model.workspaces) if (!ownership.projectByNode.has(item.id)) unassignedHostIds.add(item.hostId);
   for (const item of view.model.nodes) if (!ownership.projectByNode.has(item.id)) unassignedHostIds.add(item.hostId);
@@ -186,15 +192,22 @@ export function OverviewHeader({
   const filterCount = presentation.projectFilter === null ? "All"
     : presentation.projectFilter.length === 0 ? "None"
       : `${view.model.projects.length}/${model.projects.length}`;
-  const filterLabel = `Projects: ${filterCount}`;
-  const projectCount = presentation.projectFilter === null
-    ? `${model.projects.length} projects`
-    : `${view.model.projects.length} of ${model.projects.length} projects`;
+  const filterLabel = `Projects: ${filterCount}${logicalGroups.length && presentation.projectFilter !== null && presentation.projectFilter.length ? " copies" : ""}`;
+  const visibleCount = view.model.projects.length - visibleGroups.reduce((sum, group) => sum + group.members.length - 1, 0);
+  const totalCount = model.projects.length - logicalGroups.reduce((sum, group) => sum + group.projectIds.length - 1, 0);
+  const incomplete = presentation.projectFilter?.length !== 0 && (logicalScope
+    ? logicalScope.members.some(member => !isHostAuthoritative(model, member.hostId))
+    : scopedProject ? !isHostAuthoritative(model, scopedProject.hostId)
+      : model.hosts.some(host => !isHostAuthoritative(model, host.id)));
+  const known = (value: number): number | "?" => incomplete && !value ? "?" : value;
+  const projectCount = (presentation.projectFilter === null
+    ? counted(known(visibleCount), "project")
+    : `${known(visibleCount)} of ${counted(known(totalCount), "project")}`) + (logicalGroups.length ? ` · ${counted(known(view.model.projects.length), "host copy", "host copies")}` : "");
   const counts = [
-    !scope ? projectCount : "",
-    scope?.kind !== "workspace" && scope?.kind !== "unassigned" ? `${workspaceCount} workspaces` : "",
-    `${managed} agents`, native ? `${native} subagents` : "",
-    unassignedAreas ? `${unassignedAreas} Unassigned ${unassignedAreas === 1 ? "area" : "areas"}` : "",
+    !scope ? projectCount : logicalScope ? counted(logicalScope.members.length, "host copy", "host copies") : "",
+    scope?.kind !== "workspace" && scope?.kind !== "unassigned" ? counted(known(workspaceCount), "workspace") : "",
+    counted(known(managed), "agent"), native ? counted(native, "subagent") : "",
+    !scope && unassignedAreas ? `${unassignedAreas} Unassigned ${unassignedAreas === 1 ? "area" : "areas"}` : "",
   ].filter(Boolean).join(" · ");
   const selection = theme.selection ?? "#6264dc";
   const nodeStale = nodes.some(node => node.freshness === "stale");
@@ -215,7 +228,7 @@ export function OverviewHeader({
     for (const item of [...model.projects].sort((left, right) =>
       labelForHost(left.hostId).localeCompare(labelForHost(right.hostId)) || left.name.localeCompare(right.name))) {
       choices.push({ key: item.id, label: (names.get(item.name) ?? 0) > 1 ? `${item.name} — ${labelForHost(item.hostId)}` : item.name,
-        detail: model.hosts.length > 1 ? labelForHost(item.hostId) : undefined });
+        detail: `${labelForHost(item.hostId)} · ${memberCoverage(model, item)}${!item.logicalGroupId && !item.groupingKnown ? " · grouping unknown" : ""}` });
     }
     for (const hostId of unassignedHosts) choices.push({
       key: unassignedScopeId(hostId), label: unassignedHosts.length > 1 ? `Unassigned — ${labelForHost(hostId)}` : "Unassigned",
@@ -416,8 +429,8 @@ export function OverviewHeader({
       if (!members.length) continue;
       rows.push(<MenuChoice key={`group:${group.id}`} theme={theme} compact={compact}
         testID={`overview-project-filter-group-${group.id}`}
-        label={`Linked projects · ${[...new Set(members.map(member => member.label))].join(", ")}`} detail={`${group.hostIds.length} hosts`} role="checkbox"
-        checked={group.projectIds.every(id => filterAutomatic || filterDraft.has(id))}
+        label={`Linked projects · ${[...new Set(members.map(member => member.label))].join(", ")}`} detail={`${group.hostIds.length} known ${group.hostIds.length === 1 ? "host" : "hosts"}`} role="checkbox"
+        checked={filterAutomatic || group.projectIds.every(id => filterDraft.has(id)) ? true : group.projectIds.some(id => filterDraft.has(id)) ? "mixed" : false}
         onPress={() => toggleFilterGroup(group.projectIds)} />);
       for (const member of members) {
         grouped.add(member.key);
@@ -442,7 +455,7 @@ export function OverviewHeader({
       autoFocus={!compact} style={[styles.filterSearch, { color: theme.foreground, borderColor: theme.border, backgroundColor: theme.background }]} />
     <Text testID="overview-project-filter-draft-count" accessibilityLiveRegion="polite"
       style={{ color: theme.muted, fontSize: 11, paddingHorizontal: 8, paddingBottom: 6 }}>
-      {filterAutomatic ? `All ${filterChoices.length} selected` : `${filterDraft.size} selected`}
+      {filterAutomatic ? `All ${filterChoices.length} selected` : `${filterDraft.size} selected`}{logicalGroups.length ? " · host projects / Unassigned areas" : ""}
     </Text>
     <ScrollView style={styles.filterScroll} keyboardShouldPersistTaps="handled">
       {filterRowElements.length ? filterRowElements
@@ -474,7 +487,7 @@ export function OverviewHeader({
 
   return <View testID="overview-header" style={[styles.header, { borderBottomColor: theme.border, paddingHorizontal: compact ? 10 : 16 }]}>
     <View style={[styles.toolbar, compact ? styles.compactToolbar : null, { minHeight: compact ? 44 : 40 }]}>
-      {scope ? <ToolbarButton theme={theme} compact={compact} testID="overview-back" label={scope.kind === "workspace" ? "Back to project" : "All projects"} icon="ChevronLeft" onPress={onBack} /> : null}
+      {scope ? <ToolbarButton theme={theme} compact={compact} testID="overview-back" label={scope.kind === "workspace" ? "Back to project" : scope.kind === "project" && logicalGroups.some(group => group.projectIds.includes(scope.id)) ? "Back to group" : "All projects"} icon="ChevronLeft" onPress={onBack} /> : null}
       <View style={styles.dropdownAnchor}>
         <ToolbarButton ref={hostTrigger} theme={theme} compact={compact} testID="overview-host-filter" label={`Host: ${hostTriggerLabel}${hostIssues.length ? `. ${hostIssues.map(issue => `${issue.label} ${issue.status}`).join(", ")}` : ""}`}
           icon="Server" text={hostTriggerLabel} trailingIcon="ChevronDown" maxWidth={compact ? 96 : 220}
@@ -521,6 +534,7 @@ export function OverviewHeader({
         onPress={removeUnavailable} style={[styles.unavailable, compact ? styles.touchTarget : null]}>
         <Text style={[styles.status, { color: theme.waiting }]}>{unavailableCount} unavailable · Remove</Text>
       </Pressable> : null}
+      {hostIssues.length ? <Text testID="overview-count-coverage" style={[styles.status, { color: theme.muted }]}>Counts are known data; host coverage incomplete</Text> : null}
       {hostIssues.map(issue => <Text key={issue.id} testID={`overview-host-status:${issue.id}`}
         style={[styles.status, { color: issue.tone }]}>{issue.label}: {issue.status}</Text>)}
     </View>

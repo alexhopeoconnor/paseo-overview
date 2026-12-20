@@ -1,6 +1,6 @@
 import { createProjectView } from "../client/project-filter";
 import { createOverviewRenderer } from "../client/scene/renderer";
-import { initialPresentation, reducePresentation } from "../client/presentation";
+import { initialPresentation, reducePresentation, reconcilePresentation } from "../client/presentation";
 import type { OverviewCommunication, OverviewModel, OverviewHostState } from "../shared/model";
 import type { OverviewScope, PresentationAction } from "../shared/presentation";
 import { addEdges, darkTheme, fixtureHost, full, icon, lightTheme, managed, multiHostFixture, projects, workspaces } from "./fixture";
@@ -220,6 +220,10 @@ function addCommunicationFixture(senderId: string, recipientId: string, kind: Ov
 }
 (window as any).overviewTest = {
   state,
+  maximumHaloWidth() {
+    return Math.max(0, ...observedScene!.children.flatMap(group => group.children
+      .filter(item => item.type === "Mesh" && item.visible).map(item => item.scale.x)));
+  },
   filter(projectIds: readonly string[] | null) {
     const previous = presentation.projectFilter;
     action({ type: "set-project-filter", projectIds });
@@ -333,6 +337,7 @@ function addCommunicationFixture(senderId: string, recipientId: string, kind: Ov
   },
   shaderLogs() { return [...shaderLogs]; },
   presentation: () => ({ ...presentation, groups: [...presentation.groups] }),
+  reconciledPresentation: () => reconcilePresentation(presentation, current),
   loadProjects() { update({ ...current, projects, hosts: [{ ...fixtureHost, readiness: { projects: true, workspaces: false, agents: false } }] }, "projects"); },
   loadWorkspaces() { update(addEdges({ ...current, workspaces, hosts: [{ ...fixtureHost, readiness: { projects: true, workspaces: true, agents: false } }] }), "workspaces"); },
   loadManaged() { update(addEdges({ ...full, nodes: managed }), "managed"); },

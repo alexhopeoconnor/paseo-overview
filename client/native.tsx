@@ -1,3 +1,4 @@
+import { logicalScopeRemoved, logicalProjects, logicalProjectScope } from "./logical-projects";
 import { AccessibilityInfo, AppState, Pressable, ScrollView, Text, View } from "react-native";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { OverviewModel } from "../shared/model";
@@ -54,7 +55,7 @@ export function NativeOverview({ model, theme, presentation, onAction, visible =
   const revealedSelection = useRef<string | null>(null);
   const pendingGroupFocus = useRef<string | null>(null);
   const protectedIds = useMemo(() => new Set(presentation.selectedId ? [presentation.selectedId] : []), [presentation.selectedId]);
-  const hostSignature = useMemo(() => model.hosts.map(host => `${host.id}\u0000${host.label}\u0000${host.connection}`).join("\u0001"), [model.hosts]);
+  const hostSignature = useMemo(() => model.hosts.map(host => `${host.id}\u0000${host.label}\u0000${host.connection}\u0000${host.freshness}\u0000${Object.values(host.readiness).join()}\u0000${host.error ?? ""}`).join("\u0001"), [model.hosts]);
   // Event-only publications replace the composed model object and host array but
   // keep graph arrays and host labels. Do not rebuild native geometry for them.
   const layoutInputs = useMemo(() => nativeLayoutInputs(model, presentation.scope, width, presentation.groups, protectedIds), [
@@ -97,6 +98,10 @@ export function NativeOverview({ model, theme, presentation, onAction, visible =
     const scope = presentation.scope;
     if (!scope) return;
     // Only an authoritative owning host may remove a saved mobile scope.
+    if (scope.kind === "logical-project") {
+      if (scope.id !== layout.focus?.id && logicalScopeRemoved(model, scope.id, scope.memberHostIds)) onAction({ type: "focus", scope: layout.focus });
+      return;
+    }
     const hostId = scope.kind === "project" ? model.projects.find(project => project.id === scope.id)?.hostId
       : scope.kind === "workspace" ? model.workspaces.find(workspace => workspace.id === scope.id)?.hostId
         : hostForDisplayId(scope.id);
@@ -155,7 +160,8 @@ export function NativeOverview({ model, theme, presentation, onAction, visible =
   }, [layout, width, height]);
 
   const activate = (node: NativeGraphNode) => {
-    if (node.kind === "project") onAction({ type: "focus", scope: { kind: "project", id: node.id } });
+    if (node.kind === "logical-project") onAction({ type: "focus", scope: logicalProjectScope(logicalProjects(model).find(group => group.id === node.id)!) });
+    else if (node.kind === "project") onAction({ type: "focus", scope: { kind: "project", id: node.id } });
     else if (node.kind === "unassigned") onAction({ type: "focus", scope: { kind: "unassigned", id: node.id } });
     else if (node.kind === "workspace") onAction({ type: "focus", scope: { kind: "workspace", id: node.id } });
     else if (node.kind === "completed-group") {
@@ -184,7 +190,7 @@ export function NativeOverview({ model, theme, presentation, onAction, visible =
             return <View key={`${edge.id}:${index}`} accessible={false} pointerEvents="none" style={{ position: "absolute", left: Math.min(previous.x, point.x) - 1, top: Math.min(previous.y, point.y) - 1, width: Math.max(2, Math.abs(point.x - previous.x) + 2), height: Math.max(2, Math.abs(point.y - previous.y) + 2), borderRadius: 1, backgroundColor: emphasized ? selection : theme.border, opacity: presentation.selectedId && !emphasized ? 0.55 : 1 }} />;
           }))}
           {layout.nodes.map(node => <NativeNode key={node.id} node={node} summary={nativeSummary(node, agents)} agent={agents.get(node.id)} theme={theme}
-            animated={animate && liveHosts.has(node.hostId)} delegated={delegated.has(node.id)} selected={presentation.selectedId === node.id} highlighted={highlighted.has(node.id)}
+            animated={animate && (node.kind === "logical-project" ? node.activityIds.some(id => liveHosts.has(agents.get(id)?.hostId ?? "")) : liveHosts.has(node.hostId))} delegated={delegated.has(node.id)} selected={presentation.selectedId === node.id} highlighted={highlighted.has(node.id)}
             onPress={() => activate(node)} onCollapse={id => onAction({ type: "collapse-group", id })} />)}
           {!layout.nodes.length ? <View style={{ position: "absolute", top: 60, left: 24, right: 24, alignItems: "center", gap: 4 }}>
             <Text style={{ color: theme.muted, textAlign: "center" }}>{emptyMessage ?? (offline ? "No connected hosts" : loading ? "Loading host activity…" : "No projects to show.")}</Text>

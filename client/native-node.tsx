@@ -26,7 +26,7 @@ export function NativeNode({ node, summary, agent, theme, animated, delegated, s
   onPress(): void; onCollapse(groupId: string): void;
 }) {
   const halo = useNativeHeartbeat(node.id, animated && summary.working > 0, summary.working);
-  const root = node.kind === "project" || node.kind === "unassigned";
+  const root = node.kind === "logical-project" || node.kind === "project" || node.kind === "unassigned";
   const group = node.kind === "completed-group", workspace = node.kind === "workspace";
   const subagent = node.role === "subagent";
   const identity = agentIdentity(node.id);
@@ -38,7 +38,7 @@ export function NativeNode({ node, summary, agent, theme, animated, delegated, s
   const backingHeight = subagent ? backing : node.body.height;
   const corners = root ? 23 : workspace ? 14 : group ? 14 : subagent ? 6 : 10;
   const testKind = root ? node.kind : workspace ? "workspace" : group ? "completed" : "agent";
-  const action = root ? "Show workspaces" : workspace ? "Show agents" : group ? "Expand inactive subagents" : "Show agent details";
+  const action = node.kind === "logical-project" ? "Show host projects" : root ? "Show workspaces" : workspace ? "Show agents" : group ? "Expand inactive subagents" : "Show agent details";
   const groupStatus = group && node.inactiveGroup
     ? inactiveGroupSummary(node.inactiveGroup)
     : summaryText(summary);
@@ -47,7 +47,7 @@ export function NativeNode({ node, summary, agent, theme, animated, delegated, s
   const control = node.controlBounds;
   return <View style={{ position: "absolute", left: node.bounds.x, top: node.bounds.y, width: node.bounds.width, height: node.bounds.height }}>
     <Pressable testID={`overview-native-${testKind}:${node.id}`} accessibilityRole="button"
-      accessibilityLabel={`${agent ? `${identity.emoji} ${subagent ? "Subagent" : "Agent"}. ` : ""}${group ? `${node.memberIds?.length ?? 0} inactive subagents` : node.label}. ${agent ? statusLabel(agent) : groupStatus}. ${coverage}${delegated ? " Delegation connection." : ""} ${action}.`}
+      accessibilityLabel={`${agent ? `${identity.emoji} ${subagent ? "Subagent" : "Agent"}. ` : ""}${group ? `${node.memberIds?.length ?? 0} inactive subagents` : node.label}. ${node.detail ? `${node.detail}. ` : ""}${agent ? statusLabel(agent) : groupStatus}. ${coverage}${delegated ? " Delegation connection." : ""} ${action}.`}
       accessibilityState={group ? { expanded: false } : { selected }} onPress={onPress} style={styles.nodeHit}>
       <Animated.View pointerEvents="none" style={{ position: "absolute", left: local.left - 6, top: local.top - 6, width: node.body.width + 12, height: node.body.height + 12, borderRadius: corners + 6, backgroundColor: colour, ...halo }} />
       <View pointerEvents="none" style={{ position: "absolute", left: local.left + (node.body.width - backing) / 2, top: local.top + (node.body.height - backingHeight) / 2,
@@ -64,6 +64,7 @@ export function NativeNode({ node, summary, agent, theme, animated, delegated, s
       {label ? <View pointerEvents="none" style={{ position: "absolute", left: label.x - node.bounds.x, top: label.y - node.bounds.y, width: label.width, height: label.height, alignItems: "center", gap: 3, overflow: "hidden" }}>
         {!workspace ? <Text numberOfLines={2} style={{ color: theme.foreground, fontSize: root ? 15 : 12, lineHeight: root ? 18 : 16, fontWeight: "600", textAlign: "center" }}>{node.label}</Text> : null}
         <Text numberOfLines={1} style={{ color: colour, fontSize: 11, lineHeight: 14, textAlign: "center" }}>{agent ? statusLabel(agent) : summaryText(summary)}</Text>
+        {node.detail ? <Text numberOfLines={1} style={{ color: theme.muted, fontSize: 11, lineHeight: 14, textAlign: "center" }}>{node.detail}</Text> : null}
       </View> : null}
       {delegated || agent?.rosterAvailability === "not_resident" || agent?.rosterAvailability === "unknown" ? <Text pointerEvents="none" style={{ position: "absolute", left: local.left + node.body.width + 1, top: local.top - 8, color: delegated ? theme.accent : theme.muted, fontSize: 12 }}>{delegated ? "↗" : "?"}</Text> : null}
     </Pressable>

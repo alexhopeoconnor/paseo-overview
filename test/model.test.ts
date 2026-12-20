@@ -564,9 +564,10 @@ describe("logical project grouping", () => {
       displayId(hostId, "project", "plain"), displayId(hostId, "project", "empty"),
     ]);
     expect(result.projects.map(item => item.logicalGroupId)).toEqual(["group:infra", "group:infra", undefined, undefined]);
+    expect(result.projects.map(item => item.groupingKnown)).toEqual([true, true, true, false]);
   });
 
-  it("groups only valid multi-member ids and keeps every member project ID", () => {
+  it("groups explicit ids including a single known member and keeps every member project ID", () => {
     const groups = logicalProjectGroups([
       project("one", "a", "group:infra"),
       project("two", "b", "group:infra"),
@@ -579,6 +580,7 @@ describe("logical project grouping", () => {
     ]);
     expect(groups).toEqual([
       { id: "group:infra", projectIds: [displayId("one", "project", "a"), displayId("two", "project", "b")], hostIds: ["one", "two"] },
+      { id: "group:solo", projectIds: [displayId("one", "project", "solo")], hostIds: ["one"] },
       { id: "group:travel", projectIds: [displayId("two", "project", "travel"), displayId("one", "project", "c")], hostIds: ["one", "two"] },
     ]);
     expect(groups.flatMap(group => group.projectIds)).not.toContain("group:infra");

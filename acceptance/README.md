@@ -3,9 +3,11 @@
 These runners exercise the real renderer and native components with sanitised
 fixtures. They supplement the focused Vitest tests. Fixture project names,
 messages and IDs are synthetic; do not copy real chat or roster data here.
-When a host supplies optional `logicalGroupId` descriptors, the project picker
-shows a display-only group checkbox; selecting it must toggle the original member
-project IDs and leave graph scope, focus and workspace ownership unchanged.
+An explicit `logicalGroupId` adds a logical root over the original host projects
+in both graphs. The picker toggles member project IDs. Applying a changed filter
+returns to the filtered overview. Back from a workspace visits its host project
+and then its logical root. Empty copies stay visible and incomplete counts use
+`?` where zero cannot be confirmed. Open chat must target the original host.
 The manifest test asserts the literal
 `0.17.6 || 0.19.0 || 0.21.1 || 0.21.2 || 0.21.5` admission range; the host still performs
 the semver check, and packaged acceptance remains the evidence that an exact
@@ -565,3 +567,32 @@ The comparator rejects different fixture or browser identities, settings,
 viewport, event targets, node membership and layout geometry. It reports raw
 samples and medians without asserting a performance threshold. Browser-reported
 WebGL identities may be masked and do not by themselves prove GPU use.
+
+## Grouped projects across hosts
+
+`grouped-projects.cjs` uses the same pinned container and read-only mounts as
+`renderer.cjs`. It drives actual desktop pointer and keyboard interaction over
+`grouped-fixture.ts`: three host members, duplicate local IDs, different member
+names, an empty member and an unrelated equal name. It checks logical/member
+focus, selection through disconnect/reconnect and live movement, singleton and
+empty filters, and zero layout rebuilds for an ordinary event or unchanged
+publication. It also layers explicitly synthetic group IDs onto the sanitized
+258-agent capture and records synchronous update timings. This pairing is fixture
+construction only, never a production membership rule. Inspect its three PNGs.
+
+`native-interaction.cjs` additionally covers actual grouped components, scoped
+counts, member/workspace drilldown and Back, mixed checkbox state, Apply/Cancel,
+live membership, single-host filtering and correct-host Open chat using a grouped
+catalogue. Native primitives are mocked; this does not establish physical-phone
+rendering. `test/logical-projects.test.ts` covers canonical ownership, once-only
+counts, partial focus retention and topology-cache reuse. No fixture contacts the
+live daemon, loads a provider or changes real project membership.
+
+On workstation.6 the packaged runner seeds a duplicate local project ID in the
+second disposable host before it boots. The fixture clients link both projects,
+unlink the local member, open chat on the remaining remote copy and remove the
+last link. Browser requests must never include a grouping write.
+
+The borrowed API has no definitive grouping-support flag. Missing descriptors
+remain unknown rather than being labelled unsupported or ungrouped. Exact-package
+acceptance and affected-PC Firefox performance remain separate deployment gates.

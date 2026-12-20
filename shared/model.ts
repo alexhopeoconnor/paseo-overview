@@ -58,6 +58,8 @@ export interface OverviewProject {
    * replaces `id`, `projectId` or the member's workspace scope.
    */
   logicalGroupId?: string;
+  /** False/absent means grouping metadata was not advertised, not confirmed ungrouped. */
+  groupingKnown?: boolean;
   workspaceIds: readonly string[];
 }
 

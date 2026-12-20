@@ -40,6 +40,17 @@ function compareScenario(start: Point, end: Point, obstacles: readonly Rect[], v
 }
 
 describe("prepared routing scene", () => {
+  it("keeps exact paths through dense short and long detours", () => {
+    const viewport = { x: 0, y: 0, width: 400, height: 300 };
+    const start = { x: 33, y: 150 }, end = { x: 367, y: 150 };
+    const obstacles = Array.from({ length: 48 }, (_, index) =>
+      ({ x: 10 + (index % 12) * 32, y: 10 + Math.floor(index / 12) * 8, width: 4, height: 4 }));
+    for (const offset of [5, 80]) {
+      const walls = [90, 180, 270].map((x, index) =>
+        ({ x, y: index === 1 ? 150 - offset : 0, width: 20, height: 150 + offset }));
+      compareScenario(start, end, [...walls, ...obstacles], viewport);
+    }
+  });
   it("matches the frozen corridor search on curated scenarios", () => {
     const viewport = { x: 0, y: 0, width: 100, height: 100 };
     const scenarios: Array<{ start: Point; end: Point; obstacles: Rect[]; viewport: Rect }> = [

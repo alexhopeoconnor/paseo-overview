@@ -65,6 +65,21 @@ function App() {
 }
 createRoot(document.getElementById("app")!).render(<App />);`;
   await build({ ...sharedBuild, stdin: { contents: multiSource, resolveDir: '/plugin', loader: 'tsx' }, outfile: `${output}/native-multi.js` });
+  const groupedSource = `
+import { useState } from "react";
+import { createRoot } from "react-dom/client";
+import { NativeHarness } from "/plugin/acceptance/native-harness";
+import { groupedFixture, groupingId } from "/plugin/acceptance/grouped-fixture";
+import { lightTheme } from "/plugin/acceptance/fixture";
+function App() {
+  const [model, setModel] = useState(groupedFixture);
+  const [compact, setCompact] = useState(true);
+  (window as any).groupedPreview = { ...(window as any).groupedPreview, model, setModel, setCompact, groupingId };
+  return <NativeHarness model={model} theme={lightTheme} compact={compact}
+    onState={state => { (window as any).groupedPreview.state = state; }} />;
+}
+createRoot(document.getElementById("app")!).render(<App />);`;
+  await build({ ...sharedBuild, stdin: { contents: groupedSource, resolveDir: '/plugin', loader: 'tsx' }, outfile: `${output}/native-grouped.js` });
   const detailsSource = `
 import { useState } from "react";
 import { createRoot } from "react-dom/client";
@@ -433,6 +448,39 @@ createRoot(document.getElementById("app")!).render(<App />);`;
     await desktop.getByTestId('overview-native-project:first:project:same').waitFor({ state: 'visible' });
     await desktop.getByTestId('overview-native-project:second:project:same').waitFor({ state: 'visible' });
     await desktop.close();
+    const grouped = await browser.newPage({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
+    grouped.on('pageerror', error => errors.push(error.message));
+    await grouped.setContent('<!doctype html><html><meta name="viewport" content="width=device-width,initial-scale=1"><style>html,body{margin:0;height:100%;font-family:Arial}#app{height:100%;display:flex;flex-direction:column}</style><div id="app"></div></html>');
+    await grouped.addScriptTag({ path: `${output}/native-grouped.js` });
+    const logicalId = 'logical-project/lpg_11111111-1111-4111-8111-111111111111';
+    await grouped.getByTestId(`overview-native-logical-project:${logicalId}`).tap();
+    await grouped.getByTestId('overview-native-project:third:project:empty').waitFor();
+    assert.match(await grouped.getByTestId('overview-scope-counts').innerText(), /3 host copies · 2 workspaces · 2 agents · 2 subagents/);
+    await grouped.screenshot({ path: `${output}/phone-grouped-members.png` });
+    await grouped.getByTestId('overview-native-project:third:project:empty').tap();
+    assert.match(await grouped.locator('body').innerText(), /No workspaces in this project/);
+    await grouped.getByTestId('overview-back').tap();
+    assert.equal(await grouped.evaluate(() => window.groupedPreview.state.scope.id), logicalId);
+    await grouped.getByTestId('overview-project-filter').tap();
+    await grouped.getByTestId('overview-project-filter-search').fill('Remote');
+    assert.equal(await grouped.locator('[data-testid^="overview-project-filter-option-"]').count(), 1);
+    await grouped.getByTestId('overview-project-filter-option-second:project:same').tap();
+    assert.equal(await grouped.getByTestId('overview-project-filter-group-lpg_11111111-1111-4111-8111-111111111111').getAttribute('aria-checked'), 'mixed');
+    await grouped.getByTestId('overview-project-filter-cancel').tap();
+    assert.equal(await grouped.evaluate(() => window.groupedPreview.state.projectFilter), null);
+    await grouped.setViewportSize({ width: 1000, height: 760 });
+    await grouped.evaluate(() => window.groupedPreview.setCompact(false));
+    await grouped.getByTestId('overview-project-filter').click();
+    await grouped.getByTestId('overview-project-filter-search').fill('Remote');
+    await grouped.keyboard.press('Escape');
+    assert.equal(await grouped.evaluate(() => document.activeElement.dataset.testid), 'overview-project-filter');
+    await grouped.getByTestId('overview-project-filter').click();
+    await grouped.getByTestId('overview-project-filter-option-second:project:same').click();
+    await grouped.getByTestId('overview-project-filter-apply').click();
+    assert.equal(await grouped.evaluate(() => window.groupedPreview.state.projectFilter.includes('second:project:same')), false);
+    await grouped.screenshot({ path: `${output}/grouped-filter-header.png` });
+    await grouped.close();
+
     await page.close();
     page = await browser.newPage({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
     page.on('pageerror', error => errors.push(error.message));
@@ -463,7 +511,7 @@ createRoot(document.getElementById("app")!).render(<App />);`;
     await page.getByTestId('overview-open-chat').tap();
     assert.equal(await page.evaluate(() => window.nativeContactOpened), true);
     assert.deepEqual(errors, []);
-    await fs.writeFile(`${output}/native-preview-results.json`, JSON.stringify({ ok: true, actualComponent: true, environment: 'React Native Web at 390×844, touch and DPR2; physical phone acceptance remains separate', inactiveLabel, terminalLabels: ['Closed', 'Canceled'], appearance: { dark: darkHeader, restored }, initial, project, workspace, reset, filtered, explicitAll, filteredRoot, emptyFilter, recovered, errors }, null, 2));
+    await fs.writeFile(`${output}/native-preview-results.json`, JSON.stringify({ ok: true, actualComponent: true, groupedProjects: "touch member drilldown, empty member, counts, search, mixed selection, cancel, keyboard Escape/focus and Apply", environment: 'React Native Web at 390×844, touch and DPR2; physical phone acceptance remains separate', inactiveLabel, terminalLabels: ['Closed', 'Canceled'], appearance: { dark: darkHeader, restored }, initial, project, workspace, reset, filtered, explicitAll, filteredRoot, emptyFilter, recovered, errors }, null, 2));
     await fs.writeFile(`${output}/native-details-results.json`, JSON.stringify({ ok: true, detailStates, detailsBox, openChat, contacts: await contacts.innerText(), physicalDevice: false }, null, 2));
     console.log(JSON.stringify({ ok: true, output, checks: 'controlled scope/header with a plain focused breadcrumb, one Projects filter with real draft checkboxes (no graph change before Apply), Cancel/Escape/outside dismissal preserving the applied filter and restoring the trigger, Show all automatic reset, explicit all-applied list distinct from automatic all, native empty-selection recovery, host/project duplicate-name disambiguation, offline host isolation, absolute desktop menus with keyboard/focus restoration, quick appearance theme/background without scope loss, 44px touch targets and aria-checked, actual emoji nodes, mixed inactive outcomes, visible closed/canceled statuses and selection, group expansion retention through filtered focus, parent selection, reset and motion controls, recovery states and recent communication in actual shared details' }));
   } catch (error) {

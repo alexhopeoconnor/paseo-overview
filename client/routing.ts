@@ -112,6 +112,7 @@ export function routeOwnership(source: RouteNode, target: RouteNode, projectId: 
   }
   const curved = candidates.filter(clear).sort((a, b) => a.length - b.length)[0];
   if (curved) return curved;
+  candidates.length = 0;
   // Try short rounded detours around the obstacles on this corridor. Larger
   // conflicts remain explicit for the layout to resolve by expanding the branch.
   const blocking = obstacles.filter(rect => segmentIntersectsRect(from, to, rect));
@@ -125,7 +126,9 @@ export function routeOwnership(source: RouteNode, target: RouteNode, projectId: 
       if (route.length <= length * 1.6 && clear(route)) candidates.push(route);
     }
   }
-  return candidates.filter(clear).sort((a, b) => a.length - b.length)[0] ?? straight;
+  // The curves already failed clearance. Every admitted detour was checked
+  // against the same obstacles and previously routed edges above.
+  return candidates.sort((a, b) => a.length - b.length)[0] ?? straight;
 }
 
 /** Round polyline corners within their original corridor. The result is revalidated. */
@@ -150,12 +153,20 @@ function roundedPath(points: readonly Point[], radius: number): PathSegment[] {
 
 export function findUnrelatedNodeIntersections(edges: readonly RoutedEdge[], nodes: readonly RouteNode[], clearance = 1): RouteConflict[] {
   const conflicts: RouteConflict[] = [];
-  for (const edge of edges) for (const node of nodes) {
-    const related = node.id === edge.source || node.id === edge.target;
-    const obstacles = (related ? node.controlBounds ? [node.controlBounds] : []
-      : [node.body, ...[node.labelBounds, node.controlBounds].filter((rect): rect is Rect => !!rect)]).map(bounds => inflateRect(bounds, clearance + 0.2));
-    if (edge.points.slice(1).some((point, index) => obstacles.some(bounds => segmentIntersectsRect(edge.points[index]!, point, bounds)))) {
+  // These rectangles are fixed for one layout attempt. Build them once per
+  // node instead of allocating them for every edge/node pair.
+  const obstacles = nodes.map(node => {
+    const controls = node.controlBounds ? [inflateRect(node.controlBounds, clearance + 0.2)] : [];
+    const all = [inflateRect(node.body, clearance + 0.2)];
+    if (node.labelBounds) all.push(inflateRect(node.labelBounds, clearance + 0.2));
+    return { id: node.id, controls, all: all.concat(controls) };
+  });
+  for (const edge of edges) for (const node of obstacles) {
+    const bounds = node.id === edge.source || node.id === edge.target ? node.controls : node.all;
+    for (let i = 1; i < edge.points.length; i++) {
+      if (!bounds.some(rect => segmentIntersectsRect(edge.points[i - 1]!, edge.points[i]!, rect))) continue;
       conflicts.push({ edgeId: edge.id, nodeId: node.id });
+      break;
     }
   }
   return conflicts;

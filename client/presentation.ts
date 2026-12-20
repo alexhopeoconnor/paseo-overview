@@ -1,3 +1,4 @@
+import { logicalProjects, logicalScopeRemoved, logicalProjectScope } from "./logical-projects";
 import type { OverviewModel } from "../shared/model";
 import {
   canonicalProjectFilter, sameProjectFilter, unassignedScopeId,
@@ -115,6 +116,11 @@ export function reconcilePresentation(
     return selectedFilter.has(unassignedScopeId(hostId));
   };
   const scopeVisible = (value: NonNullable<OverviewScope>): boolean => {
+    if (value.kind === "logical-project") {
+      const group = logicalProjects(model).find(group => group.id === value.id);
+      return group ? group.members.some(member => (!state.hostFilter || member.hostId === state.hostFilter) && (!selectedFilter || selectedFilter.has(member.id)))
+        : selectedFilter?.size !== 0 && !logicalScopeRemoved(model, value.id, value.memberHostIds);
+    }
     if (!selectedFilter) return true;
     if (value.kind === "project" || value.kind === "unassigned") return selectedFilter.has(value.id);
     const workspace = model.workspaces.find(item => item.id === value.id);
@@ -135,9 +141,20 @@ export function reconcilePresentation(
     return allowsUnassigned(node.hostId ?? hostForDisplayId(id));
   };
   let scope = state.scope;
-  if (scope && !inFilter(scope.id)) scope = null;
+  if (scope && scope.kind !== "logical-project" && !inFilter(scope.id)) scope = null;
   if (scope && !scopeVisible(scope)) scope = null;
-  if (scope) {
+  if (scope?.kind === "logical-project") {
+    const group = logicalProjects(model).find(group => group.id === scope!.id);
+    if (group) {
+      const previous = scope.memberHostIds ?? [];
+      const observed = group.members.map(member => member.hostId);
+      const retained = previous.filter(id => !observed.includes(id) && hostState(model, id) && !isHostAuthoritative(model, id));
+      const memberHostIds = [...observed, ...retained];
+      if (memberHostIds.length !== previous.length || memberHostIds.some((id, index) => previous[index] !== id))
+        scope = { ...scope, memberHostIds };
+    }
+  }
+  if (scope && scope.kind !== "logical-project") {
     const hostId = owningHost(model, scope.id);
     if (!hostId || !hostState(model, hostId)) scope = null;
     else if (scope.kind === "project" && isHostAuthoritative(model, hostId)
@@ -151,6 +168,10 @@ export function reconcilePresentation(
 }
 
 export function parentScope(scope: OverviewScope, model: OverviewModel): OverviewScope {
+  if (scope?.kind === "project") {
+    const group = logicalProjects(model).find(group => group.members.some(member => member.id === scope.id));
+    return group ? logicalProjectScope(group) : null;
+  }
   if (scope?.kind !== "workspace") return null;
   const workspace = model.workspaces.find(item => item.id === scope.id);
   const hostId = workspace?.hostId ?? hostForDisplayId(scope.id);
@@ -161,6 +182,11 @@ export function parentScope(scope: OverviewScope, model: OverviewModel): Overvie
 
 export function scopedNodes(model: OverviewModel, scope: OverviewScope) {
   if (!scope) return model.nodes;
+  if (scope.kind === "logical-project") {
+    const ids = new Set(logicalProjects(model).find(group => group.id === scope.id)?.members.map(member => member.id));
+    const ownership = buildOwnershipIndex(model);
+    return model.nodes.filter(node => ids.has(ownership.projectByNode.get(node.id) ?? ""));
+  }
   if (scope.kind === "workspace") return model.nodes.filter(node => node.workspaceId === scope.id);
   const project = scope.kind === "project" ? model.projects.find(item => item.id === scope.id) : undefined;
   const hostId = project?.hostId ?? hostForDisplayId(scope.id);

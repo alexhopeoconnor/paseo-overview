@@ -15,12 +15,26 @@ projects retain their last known state, and unavailable selections stay explicit
 until removed. Changing hosts resets the project filter to All projects.
 Filter and expansion choices stay in this client's plugin session.
 
-Every selected project is a root with its current icon, including empty projects.
-Actual workspaces, agents and available subagents branch beneath it.
+Linked projects share one logical root with host-labelled copies beneath it.
+Only explicit host grouping links them; equal names alone stay separate. Each
+host copy keeps its icon, workspaces and agents, including empty copies. Counts
+separate logical projects from host copies and count each workspace/agent once.
+Counts describe known selected data; offline and incomplete host coverage remains
+visible. A question mark means the count cannot yet be confirmed. Hover a group
+for its known counts and a host copy for its coverage. When names differ, the
+first visible copy by stable display ID supplies the title. The title may change
+as you filter, while the link stays the same.
+
+Click a logical root to focus the group, or a host copy to focus that branch.
+On phones, open the logical root first to choose a host copy. Back returns through
+workspace → host project → logical project → overview. The picker can select
+whole groups or individual copies; a mixed checkbox means some copies are selected.
+Explicit selections keep the same host projects when grouping changes. Show all
+also includes newly discovered members. Grouping is read-only.
 
 | Graph element | Meaning |
 | --- | --- |
-| Pale solid branches | Project, workspace and agent ownership. |
+| Pale solid branches | Logical-project display membership, followed by actual host-project, workspace and agent ownership. |
 | Dashed connections | Explicit parent delegation across workspaces or hosts, including between projects. The graph draws a link when both endpoints are visible and a clear path is available. |
 | Solid directional arrows | Recently observed agent communication, normally green, pointing from sender to recipient. Opposing messages can show arrows in both directions. |
 | Highlighted branches | The selected or hovered item's ownership path. |

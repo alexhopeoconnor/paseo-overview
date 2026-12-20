@@ -145,6 +145,7 @@ export function normalise(input: {
         id: displayId(hostId, "project", project.projectId), hostId, projectId: project.projectId,
         name: project.projectDisplayName, iconUrl: input.icons.get(project.projectId),
         ...(logicalGroupId ? { logicalGroupId } : {}),
+        groupingKnown: project.logicalGroupId === null || !!logicalGroupId,
         workspaceIds: input.workspaces.filter(workspace => workspace.projectId === project.projectId)
           .map(workspace => displayId(hostId, "workspace", workspace.id)),
       };

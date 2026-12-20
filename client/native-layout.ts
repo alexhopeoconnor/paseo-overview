@@ -1,3 +1,4 @@
+import { logicalProjects, logicalProjectDetail, projectMemberLabel, memberCoverage } from "./logical-projects";
 import type { OverviewModel, OverviewNode } from "../shared/model";
 import { buildOwnershipIndex } from "./normalize";
 import { unreadFinished, hasError, needsInput } from "./status";
@@ -11,7 +12,8 @@ export const nativeUnassignedScope = (hostId: string): OverviewScope => ({ kind:
 export type NativeFocus = OverviewScope;
 export interface NativeRect { x: number; y: number; width: number; height: number }
 export interface NativeGraphNode {
-  id: string; hostId: string; kind: "project" | "workspace" | "agent" | "provider-subagent" | "completed-group" | "unassigned";
+  id: string; hostId: string; kind: "logical-project" | "project" | "workspace" | "agent" | "provider-subagent" | "completed-group" | "unassigned";
+  detail?: string;
   label: string; iconUrl?: string; projectId?: string; workspaceId?: string; parentId?: string;
   memberIds?: readonly string[];
   role?: AgentRole;
@@ -64,7 +66,7 @@ export function nativeLayoutInputs(
 ): NativeLayoutInputs {
   return {
     model, scope, width, groups, protectedIds,
-    hostSignature: model.hosts.map(host => `${host.id}\u0000${host.label}\u0000${host.connection}`).join("\u0001"),
+    hostSignature: model.hosts.map(host => `${host.id}\u0000${host.label}\u0000${host.connection}\u0000${host.freshness}\u0000${Object.values(host.readiness).join()}\u0000${host.error ?? ""}`).join("\u0001"),
   };
 }
 
@@ -97,10 +99,10 @@ interface TreeEntry { definition: Definition; children: TreeEntry[] }
 interface Footprint { body: NativeRect; bounds: NativeRect; labelBounds?: NativeRect; controlBounds?: NativeRect }
 
 function footprint(kind: NativeGraphNode["kind"], role?: AgentRole, expandedCount?: number): Footprint {
-  if (kind === "project" || kind === "unassigned") return {
+  if (kind === "logical-project" || kind === "project" || kind === "unassigned") return {
     body: { x: -36, y: 0, width: 72, height: 72 },
-    labelBounds: { x: -76, y: 80, width: 152, height: 64 },
-    bounds: { x: -76, y: 0, width: 152, height: 144 },
+    labelBounds: { x: -76, y: 80, width: 152, height: 84 },
+    bounds: { x: -76, y: 0, width: 152, height: 164 },
   };
   if (kind === "workspace") return {
     body: { x: -74, y: 0, width: 148, height: 48 },
@@ -141,19 +143,26 @@ export function nativeGraphLayout(model: OverviewModel, requested: NativeFocus, 
   const agents = new Map(model.nodes.map(node => [node.id, node]));
   const hosts = new Map(model.hosts.map(host => [host.id, host]));
   const projects = new Map(model.projects.map(project => [project.id, project]));
+  const logical = logicalProjects(model);
+  const groupedIds = new Set(logical.flatMap(group => group.members.map(member => member.id)));
   const workspaces = new Map(model.workspaces.map(workspace => [workspace.id, workspace]));
   const unknownWorkspaces = model.workspaces.filter(workspace => !ownership.projectByNode.has(workspace.id)).sort(byId);
   const orphans = model.nodes.filter(node => !node.workspaceId || !workspaces.has(node.workspaceId)).sort(byId);
   const unassignedHosts = new Set([...unknownWorkspaces.map(workspace => workspace.hostId), ...orphans.map(node => node.hostId)]);
   const requestedUnassignedHost = requested?.kind === "unassigned" ? hostForDisplayId(requested.id) : undefined;
-  const valid = !requested || requested.kind === "project" && projects.has(requested.id)
+  const valid = !requested || requested.kind === "logical-project" && logical.some(group => group.id === requested.id) || requested.kind === "project" && projects.has(requested.id)
     || requested.kind === "workspace" && workspaces.has(requested.id)
     || requested.kind === "unassigned" && !!requestedUnassignedHost && unassignedHosts.has(requestedUnassignedHost);
   const focus = valid ? requested : null;
   const projectDefinition = (id: string): Definition => {
     const project = projects.get(id)!;
-    return { id, hostId: project.hostId, kind: "project", label: project.name, iconUrl: project.iconUrl, projectId: id,
+    return { id, hostId: project.hostId, kind: "project", label: groupedIds.has(id) ? projectMemberLabel(model, project) : project.name, detail: memberCoverage(model, project), iconUrl: project.iconUrl, projectId: id,
       activityIds: model.nodes.filter(node => ownership.projectByNode.get(node.id) === id).map(node => node.id).sort() };
+  };
+  const logicalDefinition = (id: string): Definition => {
+    const group = logical.find(group => group.id === id)!;
+    return { id, hostId: "", kind: "logical-project", label: group.name,
+      detail: logicalProjectDetail(model, group), activityIds: group.members.flatMap(member => projectDefinition(member.id).activityIds) };
   };
   const unassignedDefinition = (hostId: string): Definition => ({ id: unassignedScopeId(hostId), hostId, kind: "unassigned",
     label: unassignedHosts.size > 1 ? `${hosts.get(hostId)?.label ?? hostId} · Unassigned` : "Unassigned",
@@ -200,7 +209,7 @@ export function nativeGraphLayout(model: OverviewModel, requested: NativeFocus, 
   };
 
   if (!focus) {
-    const definitions = model.projects.slice().sort(byId).map(project => projectDefinition(project.id));
+    const definitions = [...logical.map(group => logicalDefinition(group.id)), ...model.projects.filter(project => !groupedIds.has(project.id)).sort(byId).map(project => projectDefinition(project.id))];
     for (const hostId of [...unassignedHosts].sort()) definitions.push(unassignedDefinition(hostId));
     const columns = Math.max(1, Math.min(4, Math.floor(viewport / 172)));
     const cell = viewport / columns;
@@ -208,6 +217,21 @@ export function nativeGraphLayout(model: OverviewModel, requested: NativeFocus, 
     return { width: viewport, height: Math.max(210, 30 + Math.ceil(definitions.length / columns) * 174), focus, nodes, groups, edges: [] };
   }
 
+  if (focus.kind === "logical-project") {
+    const group = logical.find(group => group.id === focus.id)!;
+    const root = positioned(logicalDefinition(group.id), viewport / 2, 22);
+    const columns = viewport >= 344 ? 2 : 1;
+    const nodes = [root, ...group.members.map((member, index) => positioned({ ...projectDefinition(member.id), parentId: root.id },
+      viewport / columns * (index % columns + 0.5), 218 + Math.floor(index / columns) * 174))];
+    const edges = nodes.slice(1).map((child, index) => {
+      const right = columns === 2 && index % columns === 1, rail = right ? viewport - 6 : 6;
+      const from = { x: root.body.x + (right ? root.body.width : 0), y: root.body.y + root.body.height / 2 };
+      const to = { x: child.body.x + (right ? child.body.width : 0), y: child.body.y + child.body.height / 2 };
+      return { id: `${root.id}>${child.id}`, source: root.id, target: child.id,
+        points: [from, { x: rail, y: from.y }, { x: rail, y: to.y }, to] };
+    });
+    return { focus, nodes, edges, groups, width: viewport, height: Math.max(...nodes.map(node => node.bounds.y + node.bounds.height + 24)) };
+  }
   const projectId = focus.kind === "project" ? focus.id : focus.kind === "workspace" ? ownership.projectByNode.get(focus.id) : undefined;
   const focusHost = focus.kind === "unassigned" ? hostForDisplayId(focus.id)
     : focus.kind === "workspace" ? workspaces.get(focus.id)?.hostId : undefined;

@@ -5,12 +5,25 @@ const { spawn } = require("node:child_process");
 const { setTimeout: delay } = require("node:timers/promises");
 
 /** Exercise borrowed host APIs with the plugin installed only on the first host. */
-async function checkMultipleHosts({ page, cli, env, output, overviewUrl, directory, freePort, waitFor, DaemonClient, WebSocket, runtimeVersion, expectedOfflineErrors, onRemoteShutdown, localClient, localAgent }) {
+async function checkMultipleHosts({ page, cli, env, output, overviewUrl, directory, freePort, waitFor, DaemonClient, WebSocket, runtimeVersion, expectedOfflineErrors, onRemoteShutdown, localClient, localAgent, localProjectId }) {
   const home = path.join(output, "remote-state");
   fs.mkdirSync(home, { mode: 0o700 });
   const listen = `127.0.0.1:${await freePort()}`;
   const remotePort = new URL(`http://${listen}`).port;
   const providerLog = path.join(output, "remote-provider-operations.jsonl");
+  const grouped = runtimeVersion === "0.21.5-workstation.6";
+  if (grouped) {
+    // This host normally generates random local IDs. Seed just one isolated
+    // project before boot to force a collision with the first daemon.
+    const server = "srv_OverviewTest";
+    const records = JSON.parse(fs.readFileSync(path.join(output, "state", "projects", "projects.json"), "utf8"));
+    const local = records.find(record => record.projectId === localProjectId);
+    assert.equal(local.rootPath, directory);
+    fs.writeFileSync(path.join(home, "server-id"), server + "\n", { mode: 0o600 });
+    fs.mkdirSync(path.join(home, "projects"));
+    fs.writeFileSync(path.join(home, "projects", "projects.json"),
+      JSON.stringify([{ ...local, projectKey: `host:${server}:${directory}` }]));
+  }
   fs.writeFileSync(path.join(home, "config.json"), JSON.stringify({
     version: 1, daemon: { listen, cors: { allowedOrigins: [new URL(overviewUrl).origin] },
       relay: { enabled: false }, mcp: { enabled: false, injectIntoAgents: false } },
@@ -39,8 +52,8 @@ async function checkMultipleHosts({ page, cli, env, output, overviewUrl, directo
     const serverId = client.getLastServerInfoMessage().serverId;
     assert.ok(serverId);
     assert.equal((await client.getPluginCatalog()).some(plugin => plugin.id === "overview"), false);
-    // The same directory deliberately yields an overlapping host-local project ID.
-    const project = (await client.addProject(directory)).project;
+    const project = grouped ? (await client.listProjects()).projects.find(item => item.projectId === localProjectId)
+      : (await client.addProject(directory)).project;
     assert.ok(project);
     await client.renameProject(project.projectId, "Remote acceptance project");
     const workspace = await client.createWorkspace({ source: { kind: "directory", path: directory }, title: "Remote acceptance workspace" });
@@ -66,6 +79,32 @@ async function checkMultipleHosts({ page, cli, env, output, overviewUrl, directo
     await remoteAgent.waitFor({ state: "visible" });
     assert.deepEqual(wakeups(), baselineWakeups, "Observing a remote host does not start its provider");
     const senderHostId = localClient.getLastServerInfoMessage().serverId;
+    // Only the two disposable daemon clients can mutate this fixture. Observe
+    // the served plugin without reloading the page between directory changes.
+    const group = "lpg_11111111-1111-4111-8111-111111111111";
+    const root = page.locator(`[data-overview-id="logical-project/${group}"]`);
+    const change = async (fixture, projectId, linked) => {
+      const operationId = linked ? "overview-fixture-link" : "overview-fixture-unlink";
+      const result = await fixture.setProjectGrouping({
+        projectId, logicalGroupId: linked ? group : null, expectedRevision: linked ? 0 : 1,
+        expectedLogicalGroupId: linked ? null : group,
+        operationId, mutationId: `${operationId}:${fixture.getLastServerInfoMessage().serverId}:${projectId}`,
+        operationFingerprint: linked ? "0123456789abcdef" : "fedcba9876543210",
+      });
+      assert.equal(result.status, "applied");
+    };
+    if (grouped) {
+      assert.equal(localProjectId, project.projectId, "duplicate local project IDs on distinct hosts");
+      await change(localClient, localProjectId, true);
+      await root.waitFor({ state: "visible" });
+      await change(client, project.projectId, true);
+      await waitFor(async () => (await root.getAttribute("aria-label"))?.includes("2 host copies"), "live grouped host copies");
+      assert.equal(await page.locator('[data-overview-kind="logical-project"]').count(), 1);
+      assert.equal(await remoteAgent.getAttribute("data-overview-project"), `logical-project/${group}`);
+      await page.screenshot({ path: path.join(output, "live-grouped.png") });
+      await change(localClient, localProjectId, false);
+      await waitFor(async () => (await root.getAttribute("aria-label"))?.includes("1 host copy"), "live unlink retains remote singleton");
+    }
     await client.sendAgentMessage(agent.id, "Observe the exact cross-host acceptance sender.", {
       sourceAgentId: localAgent.id, sourceAgentServerId: senderHostId,
       messageId: "overview-acceptance-cross-host-contact",
@@ -105,17 +144,23 @@ async function checkMultipleHosts({ page, cli, env, output, overviewUrl, directo
     if (wasMoving) await page.getByTestId("overview-motion").click();
     await remoteAgent.click();
     await page.getByTestId("overview-open-chat").click();
-    await page.waitForURL(url => url.pathname.includes(`/h/${serverId}/`) && url.pathname.includes("/workspace/"));
+    await page.waitForURL(url => url.pathname.includes(`/h/${serverId}/`) && decodeURIComponent(url.pathname).includes(`/workspace/${workspace.workspaceId ?? workspace.workspace?.id}`));
     await page.goto(overviewUrl);
     await page.getByTestId("overview-host-filter").click();
     await page.getByTestId("overview-host-option-all").click();
     await waitFor(async () => await page.locator('[data-overview-kind="project"]').count() === 8, "All hosts restored");
+    if (grouped) {
+      await root.waitFor({ state: "visible" });
+      await change(client, project.projectId, false);
+      await root.waitFor({ state: "detached" });
+      await remoteAgent.waitFor({ state: "visible" });
+    }
     onRemoteShutdown(remotePort);
     await stop();
     await waitFor(async () => (await page.getByTestId("overview-host-filter").getAttribute("aria-label"))?.includes("offline") || (await page.locator("body").innerText()).toLowerCase().includes("offline"), "remote offline indicator");
     assert.equal(await page.locator('[data-overview-kind="project"]').count(), 8, "Disconnected host retains its known graph");
     await page.screenshot({ path: path.join(output, "two-hosts-offline.png") });
-    return { ok: true, pluginInstalledOnRemote: false, projectCount: 8, remoteChatHost: serverId, passiveRemoteObservation: true, hostFilterRefit: true,
+    return { ok: true, liveGrouping: grouped, duplicateProjectIds: localProjectId === project.projectId, pluginInstalledOnRemote: false, projectCount: 8, remoteChatHost: serverId, passiveRemoteObservation: true, hostFilterRefit: true,
       structuredCommunication: { senderHostId, recipientHostId: serverId, senderAgentId: localAgent.id, recipientAgentId: agent.id }, expectedOfflineErrors };
   } finally { await stop(); }
 }

@@ -21,8 +21,10 @@ export function sameProjectFilter(
 export type ProjectFilter = readonly string[] | null;
 
 export type OverviewScope = null | {
-  kind: "project" | "workspace" | "unassigned";
+  kind: "logical-project" | "project" | "workspace" | "unassigned";
   id: string;
+  /** Last observed member hosts for logical focus reconciliation, never ownership. */
+  memberHostIds?: readonly string[];
 };
 
 export type GroupPreferences = ReadonlyMap<string, "expanded" | "collapsed">;

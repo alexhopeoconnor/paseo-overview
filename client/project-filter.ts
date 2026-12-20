@@ -22,7 +22,7 @@ export interface OverviewLogicalGroup {
 
 /**
  * Projects sharing a valid logicalGroupId become one display group only when
- * at least two projects are present. No synthetic project ID is introduced.
+ * one or more members are present. Conflicting same-host membership stays separate.
  */
 export function logicalProjectGroups(projects: readonly OverviewProject[]): readonly OverviewLogicalGroup[] {
   const groups = new Map<string, { projectIds: string[]; hostIds: Set<string> }>();
@@ -35,7 +35,7 @@ export function logicalProjectGroups(projects: readonly OverviewProject[]): read
     groups.set(id, group);
   }
   return [...groups.entries()]
-    .filter(([, group]) => group.hostIds.size >= 2 && group.hostIds.size === group.projectIds.length)
+    .filter(([, group]) => group.hostIds.size === group.projectIds.length)
     .map(([id, group]) => ({ id, projectIds: group.projectIds, hostIds: [...group.hostIds].sort() }))
     .sort((left, right) => left.id.localeCompare(right.id));
 }
@@ -89,8 +89,13 @@ export function projectView(catalog: OverviewModel, filter: ProjectFilter): Proj
     }
   }
 
+  // Validate against the whole catalogue. Hiding a conflicting same-host
+  // member must never turn the remaining records into a valid display group.
+  const validGroups = new Set(logicalProjectGroups(catalog.projects).map(group => group.id));
   const visibleProjects = canonical.length
-    ? catalog.projects.filter(project => selectedProjects.has(project.id)) : NO_PROJECTS;
+    ? catalog.projects.filter(project => selectedProjects.has(project.id)).map(project =>
+      project.logicalGroupId && !validGroups.has(project.logicalGroupId)
+        ? { ...project, logicalGroupId: undefined } : project) : NO_PROJECTS;
   const visibleWorkspaces = canonical.length ? catalog.workspaces.filter(workspace => {
     const project = ownership.projectByNode.get(workspace.id);
     return project ? selectedProjects.has(project) : selectedUnassigned.has(workspace.hostId);

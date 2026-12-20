@@ -1,3 +1,4 @@
+import { logicalProjects } from "./logical-projects";
 import type { OverviewEvent, OverviewHostSnapshot, OverviewModel, OwnershipIndex } from "../shared/model";
 import { unassignedScopeId } from "../shared/presentation";
 import { hasError, needsInput } from "./status";
@@ -154,6 +155,11 @@ export function aggregateOwnedActivity(
       const unassigned = totals.get(unassignedScopeId(node.hostId));
       if (unassigned && !visited.has(unassignedScopeId(node.hostId))) addActivity(unassigned, contribution);
     }
+  }
+  for (const group of logicalProjects(model)) {
+    const total = emptyActivity();
+    for (const member of group.members) { const value = totals.get(member.id); if (value) addActivity(total, value); }
+    totals.set(group.id, total);
   }
   return totals;
 }

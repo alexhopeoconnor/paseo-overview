@@ -1,3 +1,4 @@
+import { logicalProjects, projectMemberLabel, logicalProjectDetail, memberCoverage } from "./logical-projects";
 import { hierarchy } from "d3-hierarchy";
 import type { OverviewEdge, OverviewModel, OverviewNode } from "../shared/model";
 import type { OverviewFocus } from "../shared/renderer";
@@ -18,6 +19,8 @@ export interface PositionedNode {
   workspaceId: string | null;
   label: string;
   iconUrl?: string;
+  logicalGroup?: boolean;
+  detail?: string;
   parentId?: string;
   role?: AgentRole;
   inactiveGroup?: InactiveGroup;
@@ -173,7 +176,26 @@ function projectDefinitions(model: OverviewModel): ProjectDefinition[] {
   for (const project of projects) {
     project.workspaceIds.sort(); project.agentIds.sort(); project.definitions.sort((a, b) => a.id.localeCompare(b.id));
   }
-  return projects.sort((a, b) => a.id.localeCompare(b.id));
+  const grouped = new Set<string>();
+  const definitionsById = new Map(projects.map(project => [project.id, project]));
+  for (const group of logicalProjects(model)) {
+    const combined: ProjectDefinition = { id: group.id, name: group.name, background: false,
+      definitions: [{ id: group.id, kind: "project", logicalGroup: true, projectId: group.id,
+        workspaceId: null, label: `${group.name} · ${group.members.length} ${group.members.length === 1 ? "host" : "hosts"}`, detail: logicalProjectDetail(model, group) }],
+      parents: new Map(), workspaceIds: [], agentIds: [] };
+    for (const member of group.members) {
+      grouped.add(member.id);
+      const source = definitionsById.get(member.id)!;
+      combined.workspaceIds.push(...source.workspaceIds); combined.agentIds.push(...source.agentIds);
+      for (const [child, parent] of source.parents) combined.parents.set(child, parent);
+      combined.parents.set(member.id, group.id);
+      combined.definitions.push(...source.definitions.map(node => ({ ...node, projectId: group.id,
+        ...(node.id === member.id ? { parentId: group.id, label: projectMemberLabel(model, member), detail: memberCoverage(model, member) } : {}) })));
+    }
+    combined.definitions.sort((a, b) => a.id.localeCompare(b.id));
+    projects.push(combined);
+  }
+  return projects.filter(project => !grouped.has(project.id)).sort((a, b) => a.id.localeCompare(b.id));
 }
 function topologySignature(project: ProjectDefinition, measureCollapseText?: (text: string) => number): string {
   return project.definitions.map(node => {
@@ -232,6 +254,7 @@ function localGeometry(project: ProjectDefinition, measureCollapseText?: (text: 
   const maxDepth = Math.max(0, ...depths.values());
   const radii = Array.from({ length: maxDepth + 1 }, (_, depth) => depth === 0 ? 0 : depth === 1 ? 96 : 96 + (depth - 1) * 52);
   let nodes: PositionedNode[] = [], edges: RoutedEdge[] = [];
+  const orderedParents = [...project.parents].sort(([a], [b]) => a.localeCompare(b));
   // Layer expansion is deterministic and based on actual node/route conflicts.
   for (let iteration = 0; iteration < 40; iteration++) {
     nodes = project.definitions.map(definition => {
@@ -241,7 +264,7 @@ function localGeometry(project: ProjectDefinition, measureCollapseText?: (text: 
     nodes = positionControls(nodes, project.parents);
     const byId = new Map(nodes.map(node => [node.id, node]));
     edges = [];
-    for (const [target, source] of [...project.parents].sort(([a], [b]) => a.localeCompare(b))) {
+    for (const [target, source] of orderedParents) {
       edges.push(routeOwnership(byId.get(source)!, byId.get(target)!, project.id, { nodes, edges, clearance: 3 }));
     }
     const expand = new Set<number>();
@@ -366,7 +389,7 @@ export interface LayoutUpdateOptions extends CollapseOptions {
 export class StableLayout {
   private readonly geometry = new Map<string, { signature: string; value: LocalGeometry }>();
   private readonly fits = new Map<string, { scale: number; positions: Map<string, Point> }>();
-  private delegationGeometry?: { signature: string; edges: readonly RoutedEdge[] };
+  private readonly delegationGeometry = new Map<string, readonly RoutedEdge[]>();
   private previous?: SceneLayout;
   private reservation = 0;
   private previousReservation = 0;
@@ -383,24 +406,24 @@ export class StableLayout {
   }
 
   private projectLayouts(definitions: readonly ProjectDefinition[], geometry: Map<string, { signature: string; value: LocalGeometry }>): ProjectLayout[] {
-    const ids = new Set(definitions.map(project => project.id));
-    for (const id of geometry.keys()) if (!ids.has(id)) geometry.delete(id);
-    return definitions.map(project => {
+    const layouts = definitions.map(project => {
       const signature = topologySignature(project, this.measureCollapseText);
       let cached = geometry.get(project.id);
       if (!cached || cached.signature !== signature) {
         cached = { signature, value: localGeometry(project, this.measureCollapseText) };
-        geometry.set(project.id, cached);
-        // A remeasured control can grow at a fixed node position, so retain no
-        // static delegation geometry across any local footprint replacement.
-        this.delegationGeometry = undefined;
       }
+      geometry.delete(project.id);
+      geometry.set(project.id, cached);
       const nodes = project.definitions.map(node => positioned(node, cached!.value.positions.get(node.id)!, cached!.value.controls.get(node.id)));
       return { id: project.id, name: project.name, iconUrl: project.iconUrl, background: project.background,
         position: { x: 0, y: 0 }, scale: 1, bounds: cached.value.bounds,
         radius: Math.max(...nodes.map(node => Math.hypot(node.position.x, node.position.y) + Math.max(node.bounds.width, node.bounds.height) / 2)),
         nodes, parents: project.parents, edges: cached.value.edges, agentIds: project.agentIds, workspaceIds: project.workspaceIds };
     });
+    // A filter temporarily removes clusters. Keep a bounded set of their
+    // coordinates and routes, without retaining agent records or events.
+    while (geometry.size > Math.max(64, definitions.length)) geometry.delete(geometry.keys().next().value!);
+    return layouts;
   }
 
   private fit(projects: readonly ProjectLayout[], viewport: Rect): { scale: number; positions: Map<string, Point> } {
@@ -464,14 +487,15 @@ export class StableLayout {
     const routeProjects = options.delegationViewport ? [...projects].sort((a, b) => a.id.localeCompare(b.id)) : projects;
     const delegationSignature = JSON.stringify([
       routeViewport,
-      routeProjects.map(project => [project.id, project.position, project.scale, project.nodes.map(node => [node.id, node.parentId, node.position])]),
+      routeProjects.map(project => [project.id, project.position, project.scale, project.nodes.map(node =>
+        [node.id, node.parentId, node.position, node.bounds, node.body, node.labelBounds, node.controlBounds])]),
       relationships.map(edge => [edge.id, memberToDisplay.get(edge.source) ?? edge.source, memberToDisplay.get(edge.target) ?? edge.target]),
     ]);
-    if (this.delegationGeometry?.signature !== delegationSignature) {
-      const edges = staticDelegations(routeProjects, relationships, memberToDisplay, routeViewport);
-      this.delegationGeometry = { signature: delegationSignature, edges };
-    }
-    const delegationEdges = this.delegationGeometry.edges;
+    const delegationEdges = this.delegationGeometry.get(delegationSignature)
+      ?? staticDelegations(routeProjects, relationships, memberToDisplay, routeViewport);
+    this.delegationGeometry.delete(delegationSignature);
+    this.delegationGeometry.set(delegationSignature, delegationEdges);
+    if (this.delegationGeometry.size > 4) this.delegationGeometry.delete(this.delegationGeometry.keys().next().value!);
     const result = { projects, nodes, groups, ownershipEdges: projects.flatMap(project => [...project.edges]), delegationEdges, memberToDisplay, width, height };
     this.previousReservation = this.reservation;
     this.previous = { ...result, projects: baseProjects };
