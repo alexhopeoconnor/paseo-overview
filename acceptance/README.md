@@ -3,11 +3,13 @@
 These runners exercise the real renderer and native components with sanitised
 fixtures. They supplement the focused Vitest tests. Fixture project names,
 messages and IDs are synthetic; do not copy real chat or roster data here.
-An explicit `logicalGroupId` adds a logical root over the original host projects
-in both graphs. The picker toggles member project IDs. Applying a changed filter
-returns to the filtered overview. Back from a workspace visits its host project
-and then its logical root. Empty copies stay visible and incomplete counts use
-`?` where zero cannot be confirmed. Open chat must target the original host.
+Each valid `logicalGroupId` produces one icon-bearing project root. Its direct
+children are host-labelled workspaces. Require zero member project hit targets,
+including for an empty three-host group. The focused header reports per-host
+coverage and unknown counts use `?` where zero cannot be confirmed. The picker
+toggles real member project IDs. Applying a changed filter returns to the
+filtered overview. Back visits workspace → project root → overview. Open chat
+must target the original host even with duplicate local IDs.
 The manifest test asserts the literal
 `0.17.6 || 0.19.0 || 0.21.1 || 0.21.2 || 0.21.5` admission range; the host still performs
 the semver check, and packaged acceptance remains the evidence that an exact
@@ -573,15 +575,15 @@ WebGL identities may be masked and do not by themselves prove GPU use.
 `grouped-projects.cjs` uses the same pinned container and read-only mounts as
 `renderer.cjs`. It drives actual desktop pointer and keyboard interaction over
 `grouped-fixture.ts`: three host members, duplicate local IDs, different member
-names, an empty member and an unrelated equal name. It checks logical/member
+names, an empty member and an unrelated equal name. It checks group and workspace
 focus, selection through disconnect/reconnect and live movement, singleton and
 empty filters, and zero layout rebuilds for an ordinary event or unchanged
 publication. It also layers explicitly synthetic group IDs onto the sanitized
 258-agent capture and records synchronous update timings. This pairing is fixture
-construction only, never a production membership rule. Inspect its three PNGs.
+construction only, never a production membership rule. Inspect the empty and populated focus captures at normal zoom. Verify the member icon, separate readable host lines and direct edges.
 
 `native-interaction.cjs` additionally covers actual grouped components, scoped
-counts, member/workspace drilldown and Back, mixed checkbox state, Apply/Cancel,
+counts, direct workspace drilldown and Back, mixed checkbox state, Apply/Cancel,
 live membership, single-host filtering and correct-host Open chat using a grouped
 catalogue. Native primitives are mocked; this does not establish physical-phone
 rendering. `test/logical-projects.test.ts` covers canonical ownership, once-only
@@ -590,7 +592,7 @@ live daemon, loads a provider or changes real project membership.
 
 On workstation.6 the packaged runner seeds a duplicate local project ID in the
 second disposable host before it boots. The fixture clients link both projects,
-unlink the local member, open chat on the remaining remote copy and remove the
+verify direct keyboard parentage and Back, unlink the local member, open chat on the remaining remote copy and remove the
 last link. Browser requests must never include a grouping write.
 
 The borrowed API has no definitive grouping-support flag. Missing descriptors

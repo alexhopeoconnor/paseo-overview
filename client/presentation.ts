@@ -1,4 +1,4 @@
-import { logicalProjects, logicalScopeRemoved, logicalProjectScope } from "./logical-projects";
+import { visibleScope, logicalProjects, logicalScopeRemoved, logicalProjectScope } from "./logical-projects";
 import type { OverviewModel } from "../shared/model";
 import {
   canonicalProjectFilter, sameProjectFilter, unassignedScopeId,
@@ -143,6 +143,7 @@ export function reconcilePresentation(
   let scope = state.scope;
   if (scope && scope.kind !== "logical-project" && !inFilter(scope.id)) scope = null;
   if (scope && !scopeVisible(scope)) scope = null;
+  if (scope?.kind === "project") scope = visibleScope(scope, logicalProjects(model));
   if (scope?.kind === "logical-project") {
     const group = logicalProjects(model).find(group => group.id === scope!.id);
     if (group) {
@@ -168,15 +169,13 @@ export function reconcilePresentation(
 }
 
 export function parentScope(scope: OverviewScope, model: OverviewModel): OverviewScope {
-  if (scope?.kind === "project") {
-    const group = logicalProjects(model).find(group => group.members.some(member => member.id === scope.id));
-    return group ? logicalProjectScope(group) : null;
-  }
   if (scope?.kind !== "workspace") return null;
   const workspace = model.workspaces.find(item => item.id === scope.id);
   const hostId = workspace?.hostId ?? hostForDisplayId(scope.id);
   if (!hostId) return null;
   const project = buildOwnershipIndex(model).projectByNode.get(scope.id);
+  const group = project && logicalProjects(model).find(group => group.members.some(member => member.id === project));
+  if (group) return logicalProjectScope(group);
   return project ? { kind: "project", id: project } : { kind: "unassigned", id: unassignedScopeId(hostId) };
 }
 

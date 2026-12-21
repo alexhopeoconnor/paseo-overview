@@ -503,7 +503,7 @@ const output = process.env.OVERVIEW_ACCEPTANCE_OUTPUT || '/out';
   assert.ok(byIdIn(multiTree, 'overview-native-project:first:project:same'));
   assert.ok(byIdIn(multiTree, 'overview-native-project:second:project:same'));
   assert.match(text(byIdIn(multiTree, 'overview-host-status:offline')), /Offline host: offline/);
-  // Authoritative logical groups drill into host members; filters still carry exact IDs.
+  // A logical group opens directly onto its host-labelled workspaces.
   let grouped = module.exports.groupedFixture(), groupedState, groupedTree;
   const logicalId = `logical-project/${module.exports.groupingId}`;
   const groupedElement = () => React.createElement(module.exports.NativeHarness, {
@@ -512,24 +512,30 @@ const output = process.env.OVERVIEW_ACCEPTANCE_OUTPUT || '/out';
   const updateGrouped = async () => { await act(async () => groupedTree.update(groupedElement())); };
   await act(async () => { groupedTree = create(groupedElement(), { createNodeMock: () => null }); });
   assert.ok(byIdIn(groupedTree, `overview-native-logical-project:${logicalId}`));
+  const nativeGroupRoot = byIdIn(groupedTree, `overview-native-logical-project:${logicalId}`);
+  assert.equal(nativeGroupRoot.findAllByType('Image')[0]?.props.source.uri, grouped.projects[0].iconUrl, 'group uses a member icon');
+  assert.match(nativeGroupRoot.props.accessibilityLabel, /Show workspaces/);
   assert.equal(byIdIn(groupedTree, 'overview-native-project:first:project:same'), undefined);
   assert.ok(byIdIn(groupedTree, 'overview-native-project:third:project:unrelated'));
   assert.match(text(byIdIn(groupedTree, 'overview-scope-counts')), /2 projects · 4 host copies · 2 workspaces · 2 agents · 2 subagents/);
   await pressIn(groupedTree, `overview-native-logical-project:${logicalId}`);
   assert.equal(groupedState.scope.kind, 'logical-project');
-  assert.ok(byIdIn(groupedTree, 'overview-native-project:third:project:empty'));
-  await pressIn(groupedTree, 'overview-native-project:second:project:same');
+  for (const id of ['first:project:same', 'second:project:same', 'third:project:empty'])
+    assert.equal(byIdIn(groupedTree, `overview-native-project:${id}`), undefined, `no member target ${id}`);
+  assert.match(text(byIdIn(groupedTree, 'overview-native-workspace:first:workspace:same')), /first host/);
+  assert.match(text(byIdIn(groupedTree, 'overview-native-workspace:second:workspace:same')), /second host/);
   await pressIn(groupedTree, 'overview-native-workspace:second:workspace:same');
   await pressIn(groupedTree, 'overview-native-agent:second:agent:same');
   assert.equal(groupedState.selectedId, 'second:agent:same');
   await pressIn(groupedTree, 'overview-back');
-  assert.equal(groupedState.scope.id, 'second:project:same');
-  await pressIn(groupedTree, 'overview-back');
   assert.equal(groupedState.scope.id, logicalId);
+  await pressIn(groupedTree, 'overview-back');
+  assert.equal(groupedState.scope, null, 'Back from group returns to overview');
+  await pressIn(groupedTree, `overview-native-logical-project:${logicalId}`);
   grouped = { ...grouped, hosts: grouped.hosts.map(host => host.id === 'second' ? { ...host, connection: 'disconnected' } : host) };
   await updateGrouped();
   assert.equal(groupedState.scope.id, logicalId);
-  assert.match(byIdIn(groupedTree, 'overview-native-project:second:project:same').props.accessibilityLabel, /Offline · last known/);
+  assert.match(byIdIn(groupedTree, 'overview-native-workspace:second:workspace:same').props.accessibilityLabel, /Offline · last known/);
   await pressIn(groupedTree, 'overview-project-filter');
   await pressIn(groupedTree, 'overview-project-filter-option-second:project:same');
   assert.equal(byIdIn(groupedTree, `overview-project-filter-group-${module.exports.groupingId}`).props['aria-checked'], 'mixed');
@@ -628,6 +634,6 @@ const output = process.env.OVERVIEW_ACCEPTANCE_OUTPUT || '/out';
 
   await fs.mkdir(output, { recursive: true });
   await fs.writeFile(`${output}/native-interaction-results.json`, JSON.stringify({ ok: true, actualComponents: true, nativePrimitivesAndAnimationMocked: true, settingsHostBoundaryMocked: true, withoutDOM: true, withoutThree: true,
-    checks: ['logical-project counts, host drilldown/back, offline retention, mixed group selection, Apply/Cancel, live membership and single-host scope', 'android/iOS browser fullscreen/renderer/positioner guards', 'controlled header scope', 'quick appearance theme/background with stable scope', '44px appearance targets', 'settings loading/error/invalid never save', 'ready full-document revision save', 'conflict preserves last good values and reload recovers', 'stable role-aware emoji nodes', 'mixed inactive group outcomes', 'visible closed/canceled statuses and selection', 'group focus persistence and collapse', '44px collapse target', 'phase continuity', 'late animation callbacks', 'visibility/pause/AppState/reduced motion', 'listener cleanup'], rendered }, null, 2));
+    checks: ['logical-project icon, counts, direct workspace drilldown/back, offline retention, mixed group selection, Apply/Cancel, live membership and single-host scope', 'android/iOS browser fullscreen/renderer/positioner guards', 'controlled header scope', 'quick appearance theme/background with stable scope', '44px appearance targets', 'settings loading/error/invalid never save', 'ready full-document revision save', 'conflict preserves last good values and reload recovers', 'stable role-aware emoji nodes', 'mixed inactive group outcomes', 'visible closed/canceled statuses and selection', 'group focus persistence and collapse', '44px collapse target', 'phase continuity', 'late animation callbacks', 'visibility/pause/AppState/reduced motion', 'listener cleanup'], rendered }, null, 2));
   console.log(JSON.stringify({ ok: true, output, animationsObserved: animationCalls.length }));
 })().catch(error => { console.error(error.stack || error); process.exitCode = 1; });

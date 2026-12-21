@@ -1,6 +1,7 @@
 import type { ObservationFreshness, OverviewEvent, OverviewHostSnapshot, OverviewHostSummary, OverviewModel } from "../shared/model";
 import { createHostSnapshotComposer, emptyOverviewModel } from "../shared/hosts";
 import { RecentCommunications } from "./communications";
+import { projectSubset } from "./project-filter";
 import { createOverviewStore } from "./store";
 import { ReadGate, errorText, type OverviewApi } from "./transport";
 
@@ -163,8 +164,13 @@ export function createOverviewHosts(options: OverviewHostsOptions) {
       const snapshot = displaySnapshot(entry);
       if (snapshot) snapshots.set(entry.summary.id, admitCommunications(snapshot, now));
     }
+    const graph = compose(summaries, snapshots, ++revision);
     current = {
-      ...compose(summaries, snapshots, ++revision),
+      ...graph,
+      ...(filter && graph.projects.some(project => project.logicalGroupId) ? {
+        projects: projectSubset(graph.projects, [...entries.values()].flatMap(entry =>
+          entry.summary.id === filter ? graph.projects : entry.snapshot?.projects ?? [])),
+      } : {}),
       recentCommunications: communications.list(includedHosts, now),
     };
     scheduleCommunicationRefresh(now);

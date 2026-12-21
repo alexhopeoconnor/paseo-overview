@@ -9,7 +9,7 @@ const node = (page, id) => page.locator(`[data-overview-id="${id}"]`);
   await fs.mkdir(output, { recursive: true });
   await build({ entryPoints: ['/plugin/acceptance/renderer-entry.ts'], nodePaths: ['/fork/node_modules'], bundle: true, format: 'iife', platform: 'browser', target: 'es2020', outfile: `${output}/grouped-renderer.js` });
   await build({ entryPoints: ['/plugin/acceptance/grouped-fixture.ts'], bundle: true, format: 'cjs', platform: 'node', outfile: `${output}/grouped-fixture.cjs` });
-  const { groupedFixture, groupingId } = require(`${output}/grouped-fixture.cjs`);
+  const { groupedFixture, emptyFacebookGroupFixture, populatedFacebookGroupFixture, groupingId } = require(`${output}/grouped-fixture.cjs`);
   const model = groupedFixture(), groupId = `logical-project/${groupingId}`, errors = [], timings = [];
   const browser = await chromium.launch({ headless: true, args: ['--no-sandbox', '--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
   try {
@@ -25,16 +25,47 @@ const node = (page, id) => page.locator(`[data-overview-id="${id}"]`);
       await settle(page); timings.push({ label, synchronousMs: duration });
       assert.deepEqual(await page.evaluate(() => window.overviewTest.state.errors), [], label);
     };
+    const empty = emptyFacebookGroupFixture();
+    await load(empty, 'empty three-host group', true);
+    await page.screenshot({ path: `${output}/empty-group-overview.png` });
+    assert.equal(await page.locator('[data-overview-kind="logical-project"]').count(), 1);
+    for (const member of empty.projects) assert.equal(await node(page, member.id).count(), 0, `no hidden member target ${member.id}`);
+    assert.match(await node(page, groupId).getAttribute('aria-label'), /3 hosts · 0 workspaces · 0 agents/);
+    const groupIcon = node(page, groupId).locator('img');
+    assert.equal(await groupIcon.getAttribute('src'), empty.projects[0].iconUrl, 'group uses an actual member icon');
+    assert.ok(await groupIcon.evaluate(image => image.complete && image.naturalWidth > 0), 'group icon loads');
+    await node(page, groupId).click(); await settle(page);
+    for (const member of empty.projects) assert.equal(await node(page, member.id).count(), 0, `no focused member target ${member.id}`);
+    await page.mouse.move(10, 10);
+    await page.evaluate(() => document.activeElement?.blur());
+    await settle(page);
+    await page.screenshot({ path: `${output}/empty-group-focused.png` });
+    const populated = populatedFacebookGroupFixture();
+    await load(populated, 'populated three-host group', true);
+    for (const member of populated.projects) assert.equal(await node(page, member.id).count(), 0, `no member target ${member.id}`);
+    await page.screenshot({ path: `${output}/populated-group-focused.png` });
+    for (const [id, host] of [['first:workspace:same', 'first host'], ['second:workspace:same', 'second host']]) {
+      const visible = await node(page, id).evaluate((element, host) => {
+        const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+        while (walker.nextNode()) {
+          const text = walker.currentNode, offset = text.textContent.indexOf(host);
+          if (offset < 0) continue;
+          const range = document.createRange(); range.setStart(text, offset); range.setEnd(text, offset + host.length);
+          const label = text.parentElement.getBoundingClientRect(), bounds = range.getBoundingClientRect();
+          return bounds.width > 0 && bounds.left >= label.left - 1 && bounds.right <= label.right + 1 && bounds.top >= label.top - 1 && bounds.bottom <= label.bottom + 1;
+        }
+        return false;
+      }, host);
+      assert.ok(visible, `${host} must be visibly readable on ${id}`);
+    }
     await load(model, 'three-host grouped graph', true);
     assert.equal(await page.locator('[data-overview-kind="logical-project"]').count(), 1);
-    assert.equal(await page.locator('[data-overview-kind="project"]').count(), 4);
-    assert.match(await node(page, groupId).getAttribute('aria-label'), /3 host copies · 2 workspaces · 2 agents · 2 subagents/);
-    assert.match(await node(page, 'second:project:same').innerText(), /second host · Remote checkout/);
+    assert.equal(await page.locator('[data-overview-kind="project"]').count(), 1);
+    assert.match(await node(page, groupId).getAttribute('aria-label'), /3 hosts · 2 workspaces · 2 agents · 2 subagents/);
+    assert.match(await node(page, 'second:workspace:same').innerText(), /second host/);
     await node(page, groupId).click(); await settle(page);
     assert.deepEqual(await page.evaluate(() => window.overviewTest.state.focused), { kind: 'logical-project', id: groupId, memberHostIds: ['first', 'second', 'third'] });
-    await node(page, 'second:project:same').click(); await settle(page);
-    assert.deepEqual(await page.evaluate(() => window.overviewTest.state.focused), { kind: 'project', id: 'second:project:same' });
-    await node(page, 'second:project:same').focus(); await page.keyboard.press('ArrowUp');
+    await node(page, 'second:workspace:same').focus(); await page.keyboard.press('ArrowUp');
     assert.equal(await page.evaluate(() => document.activeElement.dataset.overviewId), groupId);
     await node(page, 'second:agent:same').click();
     assert.equal(await page.evaluate(() => window.overviewTest.state.selected), 'second:agent:same');
@@ -58,7 +89,7 @@ const node = (page, id) => page.locator(`[data-overview-id="${id}"]`);
     const offline = { ...model, hosts: model.hosts.map(host => host.id === 'second' ? { ...host, connection: 'disconnected', freshness: 'stale' } : host),
       nodes: model.nodes.map(node => node.hostId === 'second' ? { ...node, freshness: 'stale' } : node) };
     await load(offline, 'offline retains members');
-    assert.match(await node(page, 'second:project:same').getAttribute('aria-label'), /Offline · last known/);
+    assert.match(await node(page, 'second:workspace:same').getAttribute('aria-label'), /Offline · last known/);
     assert.equal(await page.evaluate(() => window.overviewTest.state.selected), 'second:agent:same');
     await load(model, 'reconnect');
     const moved = { ...model, projects: model.projects.map(project => project.id === 'second:project:same' ? { ...project, logicalGroupId: 'new-group' } : project) };
@@ -67,7 +98,7 @@ const node = (page, id) => page.locator(`[data-overview-id="${id}"]`);
     assert.equal(await page.evaluate(() => window.overviewTest.state.selected), 'second:agent:same');
     await page.evaluate(() => window.overviewTest.filter(['third:project:empty'])); await settle(page);
     assert.equal(await page.locator('[data-overview-kind="logical-project"]').count(), 1);
-    assert.match(await node(page, groupId).getAttribute('aria-label'), /1 host copy · 0 workspaces · 0 agents/);
+    assert.match(await node(page, groupId).getAttribute('aria-label'), /1 host · 0 workspaces · 0 agents/);
     await page.evaluate(() => window.overviewTest.filter([])); await settle(page);
     assert.equal(await page.locator('[data-overview-id]').count(), 0);
     await page.evaluate(() => window.overviewTest.filter(null)); await settle(page);
@@ -94,7 +125,7 @@ const node = (page, id) => page.locator(`[data-overview-id="${id}"]`);
     assert.equal(await page.evaluate(() => window.overviewTest.telemetry().layoutBuilds), scaleBuilds);
     await page.screenshot({ path: `${output}/grouped-scale.png` });
     assert.deepEqual(errors, []);
-    await fs.writeFile(`${output}/grouped-projects-results.json`, JSON.stringify({ ok: true, checks: ['real pointer group/member focus', 'keyboard parent navigation', 'selected identity through offline/reconnect/move', 'empty/singleton/none filters', 'activity and unchanged publications skip layout', 'captured-scale explicit grouping'], timings,
+    await fs.writeFile(`${output}/grouped-projects-results.json`, JSON.stringify({ ok: true, checks: ['empty group icon and no member targets', 'visibly host-labelled workspaces', 'real pointer group focus', 'keyboard parent navigation', 'selected identity through offline/reconnect/move', 'empty/singleton/none filters', 'activity and unchanged publications skip layout', 'captured-scale explicit grouping'], timings,
       scale: { projects: scale.projects.length, nodes: scale.nodes.length }, limitation: 'Isolated headless Chromium with SwiftShader; no live package, physical phone or hardware Firefox acceptance.' }, null, 2));
     console.log(JSON.stringify({ ok: true, timings }));
   } finally { await browser.close(); }

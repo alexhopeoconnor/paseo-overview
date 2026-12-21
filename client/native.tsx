@@ -69,10 +69,11 @@ export function NativeOverview({ model, theme, presentation, onAction, visible =
   const delegated = useMemo(() => new Set(model.edges.filter(edge => edge.kind === "delegation").flatMap(edge => [edge.source, edge.target])), [model.edges]);
   const highlighted = useMemo(() => {
     const result = new Set<string>();
+    const parents = new Map(layout.nodes.map(node => [node.id, node.parentId]));
     let id = presentation.selectedId ?? presentation.scope?.id;
-    while (id && !result.has(id)) { result.add(id); id = ownership.parentByNode.get(id); }
+    while (id && !result.has(id)) { result.add(id); id = parents.get(id) ?? ownership.parentByNode.get(id); }
     return result;
-  }, [presentation.selectedId, presentation.scope, ownership]);
+  }, [presentation.selectedId, presentation.scope, ownership, layout]);
   const liveHosts = useMemo(() => new Set(model.hosts.filter(host => host.connection === "connected"
     && (!host.freshness || host.freshness === "current")).map(host => host.id)), [model.hosts]);
   const animate = visible && active && presentation.motion && !reduced;
@@ -81,9 +82,11 @@ export function NativeOverview({ model, theme, presentation, onAction, visible =
       : presentation.scope ? hostForDisplayId(presentation.scope.id) : undefined;
   const hostReady = (host: OverviewModel["hosts"][number]) => Object.values(host.readiness).every(Boolean)
     && (!host.freshness || host.freshness === "current");
-  const loading = scopeHostId ? !model.hosts.some(host => host.id === scopeHostId && hostReady(host))
-    : !model.hosts.some(hostReady);
-  const scopeHosts = scopeHostId ? model.hosts.filter(host => host.id === scopeHostId) : model.hosts;
+  const scopeGroup = presentation.scope?.kind === "logical-project"
+    ? logicalProjects(model).find(group => group.id === presentation.scope?.id) : undefined;
+  const scopeHosts = scopeGroup ? model.hosts.filter(host => scopeGroup.members.some(member => member.hostId === host.id))
+    : scopeHostId ? model.hosts.filter(host => host.id === scopeHostId) : model.hosts;
+  const loading = scopeGroup ? scopeGroup.members.some(member => !isHostAuthoritative(model, member.hostId)) : !scopeHosts.some(hostReady);
   const offline = scopeHosts.length > 0 && scopeHosts.every(host => host.connection === "disconnected");
 
   useEffect(() => {

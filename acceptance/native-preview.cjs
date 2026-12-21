@@ -69,12 +69,12 @@ createRoot(document.getElementById("app")!).render(<App />);`;
 import { useState } from "react";
 import { createRoot } from "react-dom/client";
 import { NativeHarness } from "/plugin/acceptance/native-harness";
-import { groupedFixture, groupingId } from "/plugin/acceptance/grouped-fixture";
+import { groupedFixture, emptyFacebookGroupFixture, populatedFacebookGroupFixture, groupingId } from "/plugin/acceptance/grouped-fixture";
 import { lightTheme } from "/plugin/acceptance/fixture";
 function App() {
   const [model, setModel] = useState(groupedFixture);
   const [compact, setCompact] = useState(true);
-  (window as any).groupedPreview = { ...(window as any).groupedPreview, model, setModel, setCompact, groupingId };
+  (window as any).groupedPreview = { ...(window as any).groupedPreview, model, setModel, setCompact, groupingId, groupedFixture, emptyFacebookGroupFixture, populatedFacebookGroupFixture };
   return <NativeHarness model={model} theme={lightTheme} compact={compact}
     onState={state => { (window as any).groupedPreview.state = state; }} />;
 }
@@ -454,13 +454,28 @@ createRoot(document.getElementById("app")!).render(<App />);`;
     await grouped.addScriptTag({ path: `${output}/native-grouped.js` });
     const logicalId = 'logical-project/lpg_11111111-1111-4111-8111-111111111111';
     await grouped.getByTestId(`overview-native-logical-project:${logicalId}`).tap();
-    await grouped.getByTestId('overview-native-project:third:project:empty').waitFor();
-    assert.match(await grouped.getByTestId('overview-scope-counts').innerText(), /3 host copies · 2 workspaces · 2 agents · 2 subagents/);
-    await grouped.screenshot({ path: `${output}/phone-grouped-members.png` });
-    await grouped.getByTestId('overview-native-project:third:project:empty').tap();
-    assert.match(await grouped.locator('body').innerText(), /No workspaces in this project/);
+    await grouped.getByTestId('overview-native-workspace:second:workspace:same').waitFor();
+    assert.match(await grouped.getByTestId('overview-scope-counts').innerText(), /3 hosts · 2 workspaces · 2 agents · 2 subagents/);
+    for (const id of ['first:project:same', 'second:project:same', 'third:project:empty'])
+      assert.equal(await grouped.getByTestId(`overview-native-project:${id}`).count(), 0, `no member target ${id}`);
+    assert.match(await grouped.getByTestId('overview-native-workspace:first:workspace:same').innerText(), /first host/);
+    assert.match(await grouped.getByTestId('overview-native-workspace:second:workspace:same').innerText(), /second host/);
+    await grouped.screenshot({ path: `${output}/phone-grouped-workspaces.png` });
+    await grouped.getByTestId('overview-native-workspace:second:workspace:same').tap();
     await grouped.getByTestId('overview-back').tap();
     assert.equal(await grouped.evaluate(() => window.groupedPreview.state.scope.id), logicalId);
+    await grouped.evaluate(() => window.groupedPreview.setModel(window.groupedPreview.emptyFacebookGroupFixture()));
+    await grouped.waitForFunction(() => document.querySelector('[data-testid="overview-scope-counts"]')?.textContent.includes('0 workspaces'));
+    assert.equal(await grouped.locator('[data-testid^="overview-native-project:"]').count(), 0);
+    assert.equal(await grouped.locator('[data-testid^="overview-native-workspace:"]').count(), 0);
+    await fs.writeFile(`${output}/phone-empty-geometry.json`, JSON.stringify(await grouped.evaluate(() => ({
+      scrollX: window.scrollX, viewport: innerWidth, documentWidth: document.documentElement.scrollWidth,
+      header: (() => { const element = document.querySelector('[data-testid="overview-header"]'); const rect = element.getBoundingClientRect();
+        return { x: rect.x, width: rect.width, scrollLeft: element.scrollLeft, scrollWidth: element.scrollWidth, clientWidth: element.clientWidth }; })(),
+    })), null, 2));
+    await grouped.screenshot({ path: `${output}/phone-empty-group-focused.png` });
+    await grouped.evaluate(() => window.groupedPreview.setModel(window.groupedPreview.groupedFixture()));
+    await grouped.waitForFunction(() => document.querySelector('[data-testid="overview-scope-counts"]')?.textContent.includes('2 workspaces'));
     await grouped.getByTestId('overview-project-filter').tap();
     await grouped.getByTestId('overview-project-filter-search').fill('Remote');
     assert.equal(await grouped.locator('[data-testid^="overview-project-filter-option-"]').count(), 1);

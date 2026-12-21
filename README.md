@@ -17,20 +17,23 @@ unchecking every project and applying shows **No projects selected**.
 Excluded projects remain available in the picker. Empty projects and each host's
 Unassigned area can be selected, and duplicate names include their host. Visible
 counts describe the selected set; Unassigned areas are counted separately.
-Authoritative `logicalGroupId` metadata gives a logical project one display root,
-with host-labelled project copies beneath it. Workspaces and agents remain under
-their original host project. Same names, paths, repository URLs and icons never
-establish membership. A conflicting group with two projects on one host stays
-separate. A single known or selected member still has a logical root, including
-an empty member; the root uses the name of the first member by stable display ID.
-Member labels retain their own names and icons.
+Only authoritative `logicalGroupId` metadata links projects. A group appears as
+one project with its workspaces directly beneath it. Each workspace shows its
+host on a separate line. Even an empty group or a single selected member has
+one root. Matching names, paths, repository URLs and icons never establish
+membership. Conflicting projects on the same host remain separate.
 
-The project count counts each logical root once, plus ungrouped projects. **Host
-copies** counts the actual selected project records; workspace, agent and native
-subagent counts count original identities once. Group hover/focus details show
-known member counts. These are counts for the visible host/filter scope, not a
-claim about undiscovered members elsewhere. Partial, loading, stale and offline
-host coverage is labelled; a missing initial snapshot is not a confirmed zero.
+The first known member by stable display ID supplies the title. The first
+available member icon in that order supplies the image, with a letter fallback
+if it is absent or fails to load. Both choices use the known catalogue before
+filtering. Focus the group to see its selected hosts, differing member names,
+workspace counts and coverage. The picker retains the real project records.
+
+The project count includes each logical root once plus each ungrouped project.
+**Host copies** counts selected project records. The focused group counts its selected
+hosts. Each workspace, agent and native subagent contributes once to its own
+total. Offline and stale hosts retain last-known data. Loading and partial
+coverage are identified, with `?` when a zero cannot be confirmed.
 
 The picker group checkbox toggles exact member project IDs and shows mixed
 selection. Search narrows the rows; a group checkbox still toggles all its known
@@ -46,12 +49,12 @@ chosen; it never silently becomes All projects.
 Applying a changed filter returns to the overview of that selected set. An agent
 selection is retained if still visible, and group expansion preferences survive.
 Focus is independent: clicking a displayed graph still brings it forward, and
-Back returns through workspace, host project and logical-project focus to the filtered overview. Changing
+Back goes from a workspace to its visible project root, then to the filtered overview. Changing
 the host selection resets the project filter to All projects for those hosts.
 These choices belong to the current client session, not the host-shared appearance
 settings.
 
-Each host project uses its current icon and name; its actual workspaces,
+Each ungrouped project uses its own icon and name. Its workspaces,
 managed agents and known provider-native subagents branch beneath it. Membership
 follows Paseo IDs, not directory nesting or project names. Ownership routes avoid
 unrelated nodes and labels. Overview draws a dashed parent-delegation link across
@@ -190,7 +193,7 @@ navigation can still redraw. Background rendering shares the graph's WebGL
 renderer and fails independently, leaving the graph usable if a shader fails.
 
 Phones open a touch graph of collapsed logical-project and ungrouped project roots with live icons and activity
-halos. Tap a logical project to choose its host copy, then a workspace to reveal its connected branches. The
+halos. Tap a project to see its workspaces, then a workspace to reveal its connected branches. The
 header follows the current scope, with Back navigation and scoped counts. Agent
 identity, selection and explicit inactive groups match desktop; details open in
 the host modal. The native graph uses React Native views and animation, without
@@ -342,8 +345,8 @@ remains `acceptance/packaged.cjs`; set `OVERVIEW_EXPECT_RUNTIME_VERSION` to the
 selected `0.21.5-workstation.N` package and use `required` for chat previews and
 client approval on that host.
 
-For an Overview 0.13.0 rollback on workstation.6, select the retained 0.12.9
-payload on the same host version. The older 0.12.8 payload belongs to the
+To roll back Overview 0.13.1 on workstation.6, select the retained 0.13.0
+payload on that same host version. Keep 0.12.9 for earlier recovery. The older 0.12.8 payload belongs to the
 0.21.2 host rollback. Verify the exact package and plugin pair before switching.
 
 ## Installation

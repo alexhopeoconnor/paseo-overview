@@ -1,4 +1,4 @@
-import { counted, logicalProjects, memberCoverage } from "./logical-projects";
+import { counted, logicalProjects, memberCoverage, memberDetails, hostLabel } from "./logical-projects";
 import { isHostAuthoritative } from "../shared/hosts";
 import { Icon, Modal } from "@getpaseo/plugin/client/ui";
 import { forwardRef, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement } from "react";
@@ -176,7 +176,9 @@ export function OverviewHeader({
     ?? model.hosts.find(host => host.id === hostId)?.label ?? hostId;
   const visibleGroups = useMemo(() => logicalProjects(view.model), [view.model.projects]);
   const logicalScope = scope?.kind === "logical-project" ? visibleGroups.find(group => group.id === scope.id) : undefined;
+  const workspaceGroup = workspace && visibleGroups.find(group => group.members.some(member => member.id === workspace.projectDisplayId));
   const projectLabel = logicalScope ? logicalScope.name : scope?.kind === "logical-project" ? "Logical project · unavailable" : scope?.kind === "unassigned" ? "Unassigned"
+    : workspace && workspaceGroup ? `${workspaceGroup.name} › ${workspace.name} · ${hostLabel(model, workspace.hostId)}`
     : workspace ? `${project?.name ?? workspace.projectName} › ${workspace.name}`
       : project?.name ?? "All projects";
   const hostTriggerLabel = presentation.hostFilter ? labelForHost(presentation.hostFilter) : "All hosts";
@@ -204,7 +206,7 @@ export function OverviewHeader({
     ? counted(known(visibleCount), "project")
     : `${known(visibleCount)} of ${counted(known(totalCount), "project")}`) + (logicalGroups.length ? ` · ${counted(known(view.model.projects.length), "host copy", "host copies")}` : "");
   const counts = [
-    !scope ? projectCount : logicalScope ? counted(logicalScope.members.length, "host copy", "host copies") : "",
+    !scope ? projectCount : logicalScope ? counted(logicalScope.members.length, "host") : "",
     scope?.kind !== "workspace" && scope?.kind !== "unassigned" ? counted(known(workspaceCount), "workspace") : "",
     counted(known(managed), "agent"), native ? counted(native, "subagent") : "",
     !scope && unassignedAreas ? `${unassignedAreas} Unassigned ${unassignedAreas === 1 ? "area" : "areas"}` : "",
@@ -487,7 +489,7 @@ export function OverviewHeader({
 
   return <View testID="overview-header" style={[styles.header, { borderBottomColor: theme.border, paddingHorizontal: compact ? 10 : 16 }]}>
     <View style={[styles.toolbar, compact ? styles.compactToolbar : null, { minHeight: compact ? 44 : 40 }]}>
-      {scope ? <ToolbarButton theme={theme} compact={compact} testID="overview-back" label={scope.kind === "workspace" ? "Back to project" : scope.kind === "project" && logicalGroups.some(group => group.projectIds.includes(scope.id)) ? "Back to group" : "All projects"} icon="ChevronLeft" onPress={onBack} /> : null}
+      {scope ? <ToolbarButton theme={theme} compact={compact} testID="overview-back" label={scope.kind === "workspace" ? "Back to project" : "All projects"} icon="ChevronLeft" onPress={onBack} /> : null}
       <View style={styles.dropdownAnchor}>
         <ToolbarButton ref={hostTrigger} theme={theme} compact={compact} testID="overview-host-filter" label={`Host: ${hostTriggerLabel}${hostIssues.length ? `. ${hostIssues.map(issue => `${issue.label} ${issue.status}`).join(", ")}` : ""}`}
           icon="Server" text={hostTriggerLabel} trailingIcon="ChevronDown" maxWidth={compact ? 96 : 220}
@@ -521,6 +523,9 @@ export function OverviewHeader({
           text={compact ? undefined : fullscreen.active ? "Exit" : "Fullscreen"} active={fullscreen.active} onPress={fullscreen.toggle} /> : null}
       </View>
     </View>
+    {logicalScope ? <ScrollView testID="overview-group-coverage" style={{ flexGrow: 0, maxHeight: 76 }}>
+      <Text style={[styles.counts, { color: theme.muted }]}>{compact ? memberDetails(view.model, logicalScope) : memberDetails(view.model, logicalScope).replaceAll("\n", "   •   ")}</Text>
+    </ScrollView> : null}
     <View testID="overview-status" style={styles.metaRow}>
       <Text testID="overview-scope-counts" style={[styles.counts, { color: theme.muted }]}>{counts}</Text>
       <Text style={[styles.status, { color: working ? theme.working : theme.muted }]}>● {working} working</Text>

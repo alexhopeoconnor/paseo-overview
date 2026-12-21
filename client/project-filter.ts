@@ -40,6 +40,27 @@ export function logicalProjectGroups(projects: readonly OverviewProject[]): read
     .sort((left, right) => left.id.localeCompare(right.id));
 }
 
+export function groupPresentation(members: readonly OverviewProject[]) {
+  const ordered = [...members].sort((a, b) => a.id.localeCompare(b.id));
+  return ordered[0]!.groupPresentation ?? {
+    name: ordered[0]!.name, iconUrl: ordered.find(member => member.iconUrl)?.iconUrl,
+  };
+}
+
+/** Preserve the full catalogue's grouping decision and visual identity across both filters. */
+export function projectSubset(visible: readonly OverviewProject[], known: readonly OverviewProject[]) {
+  const byId = new Map(known.map(project => [project.id, project]));
+  const metadata = new Map(logicalProjectGroups(known).map(group => [
+    group.id, groupPresentation(group.projectIds.map(id => byId.get(id)!)),
+  ]));
+  return visible.map(project => {
+    if (!project.logicalGroupId) return project;
+    const presentation = metadata.get(project.logicalGroupId);
+    return presentation ? { ...project, groupPresentation: presentation }
+      : { ...project, logicalGroupId: undefined, groupPresentation: undefined };
+  });
+}
+
 /** The host of a per-host Unassigned scope ID, without decoding arbitrary text. */
 export function unassignedProjectHost(id: string): string | undefined {
   const host = hostForDisplayId(id);
@@ -91,11 +112,8 @@ export function projectView(catalog: OverviewModel, filter: ProjectFilter): Proj
 
   // Validate against the whole catalogue. Hiding a conflicting same-host
   // member must never turn the remaining records into a valid display group.
-  const validGroups = new Set(logicalProjectGroups(catalog.projects).map(group => group.id));
   const visibleProjects = canonical.length
-    ? catalog.projects.filter(project => selectedProjects.has(project.id)).map(project =>
-      project.logicalGroupId && !validGroups.has(project.logicalGroupId)
-        ? { ...project, logicalGroupId: undefined } : project) : NO_PROJECTS;
+    ? projectSubset(catalog.projects.filter(project => selectedProjects.has(project.id)), catalog.projects) : NO_PROJECTS;
   const visibleWorkspaces = canonical.length ? catalog.workspaces.filter(workspace => {
     const project = ownership.projectByNode.get(workspace.id);
     return project ? selectedProjects.has(project) : selectedUnassigned.has(workspace.hostId);

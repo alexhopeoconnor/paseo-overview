@@ -15,26 +15,28 @@ projects retain their last known state, and unavailable selections stay explicit
 until removed. Changing hosts resets the project filter to All projects.
 Filter and expansion choices stay in this client's plugin session.
 
-Linked projects share one logical root with host-labelled copies beneath it.
-Only explicit host grouping links them; equal names alone stay separate. Each
-host copy keeps its icon, workspaces and agents, including empty copies. Counts
-separate logical projects from host copies and count each workspace/agent once.
-Counts describe known selected data; offline and incomplete host coverage remains
-visible. A question mark means the count cannot yet be confirmed. Hover a group
-for its known counts and a host copy for its coverage. When names differ, the
-first visible copy by stable display ID supplies the title. The title may change
-as you filter, while the link stays the same.
+Explicitly linked projects share one root. Equal names alone stay separate.
+Click or tap a root to see workspaces directly. Each grouped workspace shows its
+host on a separate line. **Open chat** uses that workspace’s original host.
+Back goes from workspace → project → overview on desktop and phone.
 
-Click a logical root to focus the group, or a host copy to focus that branch.
-On phones, open the logical root first to choose a host copy. Back returns through
-workspace → host project → logical project → overview. The picker can select
-whole groups or individual copies; a mixed checkbox means some copies are selected.
-Explicit selections keep the same host projects when grouping changes. Show all
-also includes newly discovered members. Grouping is read-only.
+The first known member by stable ID supplies the title. The first available
+member icon in that order supplies the image, with an initial as a fallback.
+Filtering keeps this identity. The focused header lists selected hosts, differing
+names and coverage, including hosts with no workspaces. An empty group still
+has one root. The project count includes each root once. Host copies count the selected
+project records. Each workspace, agent and subagent counts once. Offline and stale
+counts use last-known data. A question mark indicates an unconfirmed count.
+
+Select whole groups or individual copies in the picker. A mixed checkbox means
+some copies are selected. Search narrows the choices. Apply saves the selection
+for this session and Cancel discards the draft. Explicit selections follow the
+same host projects through grouping changes. Show all includes newly discovered
+members. Grouping is read-only.
 
 | Graph element | Meaning |
 | --- | --- |
-| Pale solid branches | Logical-project display membership, followed by actual host-project, workspace and agent ownership. |
+| Pale solid branches | A project connects directly to its workspaces, then to their agents and subagents. |
 | Dashed connections | Explicit parent delegation across workspaces or hosts, including between projects. The graph draws a link when both endpoints are visible and a clear path is available. |
 | Solid directional arrows | Recently observed agent communication, normally green, pointing from sender to recipient. Opposing messages can show arrows in both directions. |
 | Highlighted branches | The selected or hovered item's ownership path. |

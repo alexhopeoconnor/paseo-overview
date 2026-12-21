@@ -1,4 +1,4 @@
-import { logicalProjects, logicalProjectDetail, projectMemberLabel, memberCoverage } from "./logical-projects";
+import { logicalProjects, memberIssue, logicalProjectDetail, hostLabel, memberCoverage, logicalProjectScope } from "./logical-projects";
 import type { OverviewModel, OverviewNode } from "../shared/model";
 import { buildOwnershipIndex } from "./normalize";
 import { unreadFinished, hasError, needsInput } from "./status";
@@ -14,7 +14,7 @@ export interface NativeRect { x: number; y: number; width: number; height: numbe
 export interface NativeGraphNode {
   id: string; hostId: string; kind: "logical-project" | "project" | "workspace" | "agent" | "provider-subagent" | "completed-group" | "unassigned";
   detail?: string;
-  label: string; iconUrl?: string; projectId?: string; workspaceId?: string; parentId?: string;
+  label: string; workspaceLabel?: { name: string; host: string }; iconUrl?: string; projectId?: string; workspaceId?: string; parentId?: string;
   memberIds?: readonly string[];
   role?: AgentRole;
   inactiveGroup?: InactiveGroup;
@@ -144,7 +144,7 @@ export function nativeGraphLayout(model: OverviewModel, requested: NativeFocus, 
   const hosts = new Map(model.hosts.map(host => [host.id, host]));
   const projects = new Map(model.projects.map(project => [project.id, project]));
   const logical = logicalProjects(model);
-  const groupedIds = new Set(logical.flatMap(group => group.members.map(member => member.id)));
+  const byMember = new Map(logical.flatMap(group => group.members.map(member => [member.id, group] as const)));
   const workspaces = new Map(model.workspaces.map(workspace => [workspace.id, workspace]));
   const unknownWorkspaces = model.workspaces.filter(workspace => !ownership.projectByNode.has(workspace.id)).sort(byId);
   const orphans = model.nodes.filter(node => !node.workspaceId || !workspaces.has(node.workspaceId)).sort(byId);
@@ -153,15 +153,16 @@ export function nativeGraphLayout(model: OverviewModel, requested: NativeFocus, 
   const valid = !requested || requested.kind === "logical-project" && logical.some(group => group.id === requested.id) || requested.kind === "project" && projects.has(requested.id)
     || requested.kind === "workspace" && workspaces.has(requested.id)
     || requested.kind === "unassigned" && !!requestedUnassignedHost && unassignedHosts.has(requestedUnassignedHost);
-  const focus = valid ? requested : null;
+  const retainedGroup = requested?.kind === "project" ? byMember.get(requested.id) : undefined;
+  const focus = retainedGroup ? logicalProjectScope(retainedGroup) : valid ? requested : null;
   const projectDefinition = (id: string): Definition => {
     const project = projects.get(id)!;
-    return { id, hostId: project.hostId, kind: "project", label: groupedIds.has(id) ? projectMemberLabel(model, project) : project.name, detail: memberCoverage(model, project), iconUrl: project.iconUrl, projectId: id,
+    return { id, hostId: project.hostId, kind: "project", label: project.name, detail: memberCoverage(model, project), iconUrl: project.iconUrl, projectId: id,
       activityIds: model.nodes.filter(node => ownership.projectByNode.get(node.id) === id).map(node => node.id).sort() };
   };
   const logicalDefinition = (id: string): Definition => {
     const group = logical.find(group => group.id === id)!;
-    return { id, hostId: "", kind: "logical-project", label: group.name,
+    return { id, hostId: "", kind: "logical-project", label: group.name, iconUrl: group.iconUrl,
       detail: logicalProjectDetail(model, group), activityIds: group.members.flatMap(member => projectDefinition(member.id).activityIds) };
   };
   const unassignedDefinition = (hostId: string): Definition => ({ id: unassignedScopeId(hostId), hostId, kind: "unassigned",
@@ -169,7 +170,12 @@ export function nativeGraphLayout(model: OverviewModel, requested: NativeFocus, 
     activityIds: model.nodes.filter(node => node.hostId === hostId && !ownership.projectByNode.has(node.id)).map(node => node.id).sort() });
   const workspaceDefinition = (id: string, parentId: string): Definition => {
     const workspace = workspaces.get(id)!;
-    return { id, hostId: workspace.hostId, kind: "workspace", label: workspace.name, workspaceId: id, parentId, projectId: ownership.projectByNode.get(id),
+    const projectId = ownership.projectByNode.get(id);
+    const workspaceHost = projectId && byMember.has(projectId) ? hostLabel(model, workspace.hostId) : undefined;
+    return { id, hostId: workspace.hostId, kind: "workspace",
+      workspaceLabel: workspaceHost ? { name: workspace.name, host: workspaceHost } : undefined,
+      detail: workspaceHost ? memberIssue(model, workspace.hostId) : undefined,
+      label: workspaceHost ? `${workspace.name} · ${workspaceHost}` : workspace.name, workspaceId: id, parentId, projectId,
       activityIds: model.nodes.filter(node => node.workspaceId === id).map(node => node.id).sort() };
   };
   const agentTrees = (parent: Definition, candidates: readonly OverviewNode[]): TreeEntry[] => {
@@ -209,7 +215,7 @@ export function nativeGraphLayout(model: OverviewModel, requested: NativeFocus, 
   };
 
   if (!focus) {
-    const definitions = [...logical.map(group => logicalDefinition(group.id)), ...model.projects.filter(project => !groupedIds.has(project.id)).sort(byId).map(project => projectDefinition(project.id))];
+    const definitions = [...logical.map(group => logicalDefinition(group.id)), ...model.projects.filter(project => !byMember.has(project.id)).sort(byId).map(project => projectDefinition(project.id))];
     for (const hostId of [...unassignedHosts].sort()) definitions.push(unassignedDefinition(hostId));
     const columns = Math.max(1, Math.min(4, Math.floor(viewport / 172)));
     const cell = viewport / columns;
@@ -217,27 +223,16 @@ export function nativeGraphLayout(model: OverviewModel, requested: NativeFocus, 
     return { width: viewport, height: Math.max(210, 30 + Math.ceil(definitions.length / columns) * 174), focus, nodes, groups, edges: [] };
   }
 
-  if (focus.kind === "logical-project") {
-    const group = logical.find(group => group.id === focus.id)!;
-    const root = positioned(logicalDefinition(group.id), viewport / 2, 22);
-    const columns = viewport >= 344 ? 2 : 1;
-    const nodes = [root, ...group.members.map((member, index) => positioned({ ...projectDefinition(member.id), parentId: root.id },
-      viewport / columns * (index % columns + 0.5), 218 + Math.floor(index / columns) * 174))];
-    const edges = nodes.slice(1).map((child, index) => {
-      const right = columns === 2 && index % columns === 1, rail = right ? viewport - 6 : 6;
-      const from = { x: root.body.x + (right ? root.body.width : 0), y: root.body.y + root.body.height / 2 };
-      const to = { x: child.body.x + (right ? child.body.width : 0), y: child.body.y + child.body.height / 2 };
-      return { id: `${root.id}>${child.id}`, source: root.id, target: child.id,
-        points: [from, { x: rail, y: from.y }, { x: rail, y: to.y }, to] };
-    });
-    return { focus, nodes, edges, groups, width: viewport, height: Math.max(...nodes.map(node => node.bounds.y + node.bounds.height + 24)) };
-  }
   const projectId = focus.kind === "project" ? focus.id : focus.kind === "workspace" ? ownership.projectByNode.get(focus.id) : undefined;
+  const group = focus.kind === "logical-project" ? logical.find(item => item.id === focus.id) : projectId ? byMember.get(projectId) : undefined;
   const focusHost = focus.kind === "unassigned" ? hostForDisplayId(focus.id)
     : focus.kind === "workspace" ? workspaces.get(focus.id)?.hostId : undefined;
-  const definition = projectId ? projectDefinition(projectId) : unassignedDefinition(focusHost!);
-  if (focus.kind === "project") {
-    const selected = model.workspaces.filter(workspace => ownership.projectByNode.get(workspace.id) === focus.id).sort(byId);
+  const definition = group ? logicalDefinition(group.id) : projectId ? projectDefinition(projectId) : unassignedDefinition(focusHost!);
+  if (focus.kind === "project" || focus.kind === "logical-project") {
+    const selected = model.workspaces.filter(workspace => {
+      const owner = ownership.projectByNode.get(workspace.id);
+      return owner && (byMember.get(owner)?.id ?? owner) === focus.id;
+    }).sort(byId);
     const columns = viewport >= 344 ? 2 : 1;
     const contentWidth = Math.max(viewport, columns * 172 + 16);
     const root = positioned(definition, contentWidth / 2, 22);

@@ -1,4 +1,4 @@
-import { logicalProjects, projectMemberLabel, logicalProjectDetail, memberCoverage } from "./logical-projects";
+import { logicalProjects, memberIssue, hostLabel, logicalProjectDetail, memberDetails } from "./logical-projects";
 import { hierarchy } from "d3-hierarchy";
 import type { OverviewEdge, OverviewModel, OverviewNode } from "../shared/model";
 import type { OverviewFocus } from "../shared/renderer";
@@ -20,6 +20,7 @@ export interface PositionedNode {
   label: string;
   iconUrl?: string;
   logicalGroup?: boolean;
+  workspaceLabel?: { name: string; host: string };
   detail?: string;
   parentId?: string;
   role?: AgentRole;
@@ -179,18 +180,25 @@ function projectDefinitions(model: OverviewModel): ProjectDefinition[] {
   const grouped = new Set<string>();
   const definitionsById = new Map(projects.map(project => [project.id, project]));
   for (const group of logicalProjects(model)) {
-    const combined: ProjectDefinition = { id: group.id, name: group.name, background: false,
-      definitions: [{ id: group.id, kind: "project", logicalGroup: true, projectId: group.id,
-        workspaceId: null, label: `${group.name} · ${group.members.length} ${group.members.length === 1 ? "host" : "hosts"}`, detail: logicalProjectDetail(model, group) }],
+    const combined: ProjectDefinition = { id: group.id, name: group.name, iconUrl: group.iconUrl, background: false,
+      definitions: [{ id: group.id, kind: "project", logicalGroup: true, projectId: group.id, iconUrl: group.iconUrl,
+        workspaceId: null, label: group.name, detail: logicalProjectDetail(model, group) + "\n" + memberDetails(model, group) }],
       parents: new Map(), workspaceIds: [], agentIds: [] };
     for (const member of group.members) {
       grouped.add(member.id);
       const source = definitionsById.get(member.id)!;
       combined.workspaceIds.push(...source.workspaceIds); combined.agentIds.push(...source.agentIds);
-      for (const [child, parent] of source.parents) combined.parents.set(child, parent);
-      combined.parents.set(member.id, group.id);
-      combined.definitions.push(...source.definitions.map(node => ({ ...node, projectId: group.id,
-        ...(node.id === member.id ? { parentId: group.id, label: projectMemberLabel(model, member), detail: memberCoverage(model, member) } : {}) })));
+      const workspaceHost = hostLabel(model, member.hostId);
+      for (const node of source.definitions) {
+        if (node.id === member.id) continue;
+        const parentId = node.parentId === member.id ? group.id : node.parentId!;
+        combined.parents.set(node.id, parentId);
+        combined.definitions.push({ ...node, projectId: group.id, parentId,
+          ...(node.kind === "workspace" ? {
+            workspaceLabel: { name: node.label, host: workspaceHost },
+            detail: memberIssue(model, member.hostId), label: `${node.label} · ${workspaceHost}`,
+          } : {}) });
+      }
     }
     combined.definitions.sort((a, b) => a.id.localeCompare(b.id));
     projects.push(combined);

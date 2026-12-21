@@ -98,12 +98,28 @@ async function checkMultipleHosts({ page, cli, env, output, overviewUrl, directo
       await change(localClient, localProjectId, true);
       await root.waitFor({ state: "visible" });
       await change(client, project.projectId, true);
-      await waitFor(async () => (await root.getAttribute("aria-label"))?.includes("2 host copies"), "live grouped host copies");
+      await waitFor(async () => (await root.getAttribute("aria-label"))?.includes("2 hosts"), "live grouped host copies");
       assert.equal(await page.locator('[data-overview-kind="logical-project"]').count(), 1);
       assert.equal(await remoteAgent.getAttribute("data-overview-project"), `logical-project/${group}`);
+      const localId = `${encodeURIComponent(senderHostId)}:project:${encodeURIComponent(localProjectId)}`;
+      for (const member of [localId, displayId]) {
+        assert.equal(await page.locator(`[data-overview-id="${member}"]`).count(), 0, "member project target removed");
+      }
+      const remoteWorkspace = page.locator(`[data-overview-id="${encodeURIComponent(serverId)}:workspace:${encodeURIComponent(workspace.workspaceId ?? workspace.workspace?.id)}"]`);
+      await remoteWorkspace.press("ArrowUp");
+      assert.ok(await root.evaluate(element => document.activeElement === element), "workspace's keyboard parent is the logical root");
+      await root.press("Enter");
+      await page.getByTestId("overview-group-coverage").waitFor({ state: "visible" });
       await page.screenshot({ path: path.join(output, "live-grouped.png") });
+      await remoteWorkspace.press("Enter");
+      const back = page.getByTestId("overview-back");
+      await waitFor(async () => await back.getAttribute("aria-label") === "Back to project", "workspace focus");
+      await back.click();
+      await page.getByTestId("overview-group-coverage").waitFor({ state: "visible" });
+      await back.click();
+      await back.waitFor({ state: "detached" });
       await change(localClient, localProjectId, false);
-      await waitFor(async () => (await root.getAttribute("aria-label"))?.includes("1 host copy"), "live unlink retains remote singleton");
+      await waitFor(async () => (await root.getAttribute("aria-label"))?.includes("1 host"), "live unlink retains remote singleton");
     }
     await client.sendAgentMessage(agent.id, "Observe the exact cross-host acceptance sender.", {
       sourceAgentId: localAgent.id, sourceAgentServerId: senderHostId,
@@ -121,7 +137,7 @@ async function checkMultipleHosts({ page, cli, env, output, overviewUrl, directo
     await page.getByTestId("overview-host-filter").click();
     assert.deepEqual(await page.getByTestId("overview-canvas-host").boundingBox(), canvas, "Host menu overlays the graph");
     await page.getByTestId(`overview-host-option-${serverId}`).click();
-    await waitFor(async () => await page.locator('[data-overview-kind="project"]').count() === 1, "remote host filter");
+    await waitFor(async () => await page.locator('[data-overview-kind="project"]').count() === (grouped ? 0 : 1) && (!grouped || await root.count() === 1), "remote host filter");
     const displayedGeometry = () => page.locator('[data-overview-kind]').evaluateAll(nodes => nodes.map(node => {
       const box = node.getBoundingClientRect();
       return { id: node.dataset.overviewId, x: box.x, y: box.y, width: box.width, height: box.height };
@@ -148,7 +164,7 @@ async function checkMultipleHosts({ page, cli, env, output, overviewUrl, directo
     await page.goto(overviewUrl);
     await page.getByTestId("overview-host-filter").click();
     await page.getByTestId("overview-host-option-all").click();
-    await waitFor(async () => await page.locator('[data-overview-kind="project"]').count() === 8, "All hosts restored");
+    await waitFor(async () => await page.locator('[data-overview-kind="project"]').count() === (grouped ? 7 : 8), "All hosts restored");
     if (grouped) {
       await root.waitFor({ state: "visible" });
       await change(client, project.projectId, false);

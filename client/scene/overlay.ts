@@ -322,12 +322,26 @@ export class GraphOverlay {
         dataset(item.button, { overviewMembers: JSON.stringify(members.map(member => member.id)) });
         attribute(item.button, "aria-expanded", "false");
       } else { attribute(item.button, "data-overview-members", null); attribute(item.button, "aria-expanded", null); }
-      text(item.label, completedGroup ? `${members.length} inactive` : node.label);
+      if (node.workspaceLabel) {
+        // Reserve a line for the owning host even when the workspace name overflows.
+        if (!item.label.childElementCount) {
+          const name = document.createElement("span"), host = document.createElement("span");
+          for (const line of [name, host]) css(line, { display: "block", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" });
+          css(name, { fontSize: "14px" });
+          css(host, { fontSize: "13px", fontWeight: "500" });
+          item.label.replaceChildren(name, host);
+        }
+        text(item.label.firstElementChild as HTMLElement, node.workspaceLabel.name);
+        text(item.label.lastElementChild as HTMLElement, node.workspaceLabel.host);
+      } else {
+        if (item.label.childElementCount) item.label.replaceChildren();
+        text(item.label, completedGroup ? `${members.length} inactive` : node.label);
+      }
       css(item.label, { fontSize: `${node.kind === "project" ? graphMetrics.project.fontSize : node.kind === "workspace" ? graphMetrics.workspace.fontSize : completedGroup ? graphMetrics.completedGroup.fontSize : graphMetrics.agent.fontSize}px` });
       css(item.label, { lineHeight: node.kind === "project" ? "22px" : node.kind === "workspace" ? "20px" : completedGroup ? "18px" : "1.3" });
       css(item.label, { webkitLineClamp: completedGroup ? "1" : "2" });
       if (node.labelBounds) css(item.label, { left: `${node.labelBounds.x - node.position.x + hitW / 2}px`, top: `${node.labelBounds.y - node.position.y + hitH / 2}px`, width: `${node.labelBounds.width}px`, height: `${node.labelBounds.height}px`, display: "-webkit-box" });
-      else if (node.kind === "workspace") css(item.label, { left: `${(hitW - w) / 2 + 10}px`, top: `${(hitH - h) / 2 + 3}px`, width: `${w - 20}px`, height: "40px", display: "-webkit-box" });
+      else if (node.kind === "workspace") css(item.label, { left: `${(hitW - w) / 2 + 10}px`, top: `${(hitH - h) / 2 + 3}px`, width: `${w - 20}px`, height: "40px", display: node.workspaceLabel ? "block" : "-webkit-box" });
       else if (completedGroup) css(item.label, { left: `${(hitW - w) / 2 + 6}px`, top: `${hitH / 2 - 9}px`, width: `${w - 12}px`, height: "18px", display: "-webkit-box" });
       else css(item.label, { display: "none" });
       const iconAvailable = node.kind === "project" && !!node.iconUrl && item.failedIcon !== node.iconUrl;

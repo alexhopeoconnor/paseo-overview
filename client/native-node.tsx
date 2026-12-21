@@ -38,7 +38,7 @@ export function NativeNode({ node, summary, agent, theme, animated, delegated, s
   const backingHeight = subagent ? backing : node.body.height;
   const corners = root ? 23 : workspace ? 14 : group ? 14 : subagent ? 6 : 10;
   const testKind = root ? node.kind : workspace ? "workspace" : group ? "completed" : "agent";
-  const action = node.kind === "logical-project" ? "Show host projects" : root ? "Show workspaces" : workspace ? "Show agents" : group ? "Expand inactive subagents" : "Show agent details";
+  const action = root ? "Show workspaces" : workspace ? "Show agents" : group ? "Expand inactive subagents" : "Show agent details";
   const groupStatus = group && node.inactiveGroup
     ? inactiveGroupSummary(node.inactiveGroup)
     : summaryText(summary);
@@ -56,15 +56,18 @@ export function NativeNode({ node, summary, agent, theme, animated, delegated, s
         boxShadow: selected ? `0 3px 12px ${selection}25` : root || workspace ? "0 2px 8px #0000000b" : "none" }} />
       <View pointerEvents="none" style={{ position: "absolute", ...local, width: node.body.width, height: node.body.height, alignItems: "center", justifyContent: "center", paddingHorizontal: workspace || group ? 8 : 0 }}>
         {root ? <ProjectIcon url={node.iconUrl} name={node.label} theme={theme} />
-          : group || workspace ? <Text numberOfLines={group ? 1 : 2} style={{ color: group ? theme.muted : theme.foreground, fontSize: group ? 12 : 14, lineHeight: 17, fontWeight: "600", textAlign: "center" }}>{node.label}{group ? " ›" : ""}</Text>
+          : node.workspaceLabel ? <>
+            <Text numberOfLines={1} style={{ color: theme.foreground, fontSize: 14, fontWeight: "600" }}>{node.workspaceLabel.name}</Text>
+            <Text numberOfLines={1} style={{ color: theme.muted, fontSize: 12 }}>{node.workspaceLabel.host}</Text>
+          </> : group || workspace ? <Text numberOfLines={group ? 1 : 2} style={{ color: group ? theme.muted : theme.foreground, fontSize: group ? 12 : 14, lineHeight: 17, fontWeight: "600", textAlign: "center" }}>{node.label}{group ? " ›" : ""}</Text>
             : <Text accessible={false} style={{ fontSize: subagent ? nodeAppearance.subagent.emojiSize : nodeAppearance.agent.emojiSize, lineHeight: node.body.height }}>{identity.emoji}</Text>}
       </View>
       {agent ? <View pointerEvents="none" style={{ position: "absolute", left: local.left + node.body.width - 5, top: local.top - 2, width: 8, height: 8, borderRadius: 4, backgroundColor: colour, borderWidth: 1, borderColor: theme.background }} /> : null}
       {subagent ? <Text pointerEvents="none" style={{ position: "absolute", left: local.left - 4, top: local.top + node.body.height - 9, fontSize: 9, color: theme.muted }}>↳</Text> : null}
       {label ? <View pointerEvents="none" style={{ position: "absolute", left: label.x - node.bounds.x, top: label.y - node.bounds.y, width: label.width, height: label.height, alignItems: "center", gap: 3, overflow: "hidden" }}>
         {!workspace ? <Text numberOfLines={2} style={{ color: theme.foreground, fontSize: root ? 15 : 12, lineHeight: root ? 18 : 16, fontWeight: "600", textAlign: "center" }}>{node.label}</Text> : null}
-        <Text numberOfLines={1} style={{ color: colour, fontSize: 11, lineHeight: 14, textAlign: "center" }}>{agent ? statusLabel(agent) : summaryText(summary)}</Text>
-        {node.detail ? <Text numberOfLines={1} style={{ color: theme.muted, fontSize: 11, lineHeight: 14, textAlign: "center" }}>{node.detail}</Text> : null}
+        <Text numberOfLines={1} style={{ color: colour, fontSize: 11, lineHeight: 14, textAlign: "center" }}>{agent ? statusLabel(agent) : workspace && node.detail ? node.detail : summaryText(summary)}</Text>
+        {node.detail && !workspace ? <Text numberOfLines={node.kind === "logical-project" ? 2 : 1} style={{ color: theme.muted, fontSize: 11, lineHeight: 14, textAlign: "center" }}>{node.detail}</Text> : null}
       </View> : null}
       {delegated || agent?.rosterAvailability === "not_resident" || agent?.rosterAvailability === "unknown" ? <Text pointerEvents="none" style={{ position: "absolute", left: local.left + node.body.width + 1, top: local.top - 8, color: delegated ? theme.accent : theme.muted, fontSize: 12 }}>{delegated ? "↗" : "?"}</Text> : null}
     </Pressable>

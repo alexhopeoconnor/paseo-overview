@@ -1,4 +1,4 @@
-import { logicalProjects, logicalScopeRemoved, logicalProjectScope } from "../logical-projects";
+import { visibleScope, logicalProjects, logicalScopeRemoved, logicalProjectScope } from "../logical-projects";
 import * as THREE from "three";
 import type { OverviewEvent, OverviewModel } from "../../shared/model";
 import { hostForDisplayId, isHostAuthoritative, isHostLive } from "../../shared/hosts";
@@ -356,8 +356,8 @@ export function createOverviewRenderer(parentValue: unknown, options: OverviewMo
     options.onSelect(selected); requestFrame();
   }
   function applyFocus(target: OverviewFocus, preserveSelection = false, notify = true): void {
-    let next = target;
-    if (target && authoritative(target.id) && !layout.nodes.has(target.id)) next = null;
+    let next = visibleScope(target, logicalGroups);
+    if (next && authoritative(next.id) && !layout.nodes.has(next.id)) next = null;
     if (sameFocus(next, focused)) {
       // Refresh membership provenance without moving the camera.
       focused = next;
@@ -728,13 +728,13 @@ export function createOverviewRenderer(parentValue: unknown, options: OverviewMo
         if (animate && clusterLive && !heldDepth && !structuralTransition) cluster.depth = 1 + (scaleForElevation(cluster.elevation, cluster.depthRange) - 1) * policy.depthStrength;
       }
       let bounds = cluster.layout.bounds;
-      if (foreground && (focused?.kind === "workspace" || focused?.kind === "project" && focused.id !== id)) {
+      if (foreground && focused?.kind === "workspace") {
         const branch = cluster.layout.nodes.filter(node => node.id === id || node.id === focused!.id ||
-          (focused!.kind === "workspace" ? node.workspaceId === focused!.id
-            : ownership.projectByNode.get(node.id) === focused!.id));
+          node.workspaceId === focused!.id);
         bounds = unionRects(branch.map(node => node.bounds));
       }
-      const fit = Math.min((width - 80) / bounds.width, (height - 90) / bounds.height, 1.65);
+      const limit = focused?.kind === "logical-project" && cluster.layout.nodes.length === 1 ? 1.05 : 1.65;
+      const fit = Math.min((width - 80) / bounds.width, (height - 90) / bounds.height, limit);
       // Focus is a presentation transform. Expanding its branch may need a new
       // full-view packing, but distant projects retain their recognisable size
       // and anchors until the user returns to that full view.
@@ -773,8 +773,7 @@ export function createOverviewRenderer(parentValue: unknown, options: OverviewMo
         const working = clusterLive && (count?.working ?? 0) > 0;
         const score = clusterLive ? nodeScores.get(node.id) ?? 0 : 0;
         const dimmedBranch = foreground && node.id !== id && node.id !== focused?.id &&
-          (focused?.kind === "workspace" ? node.workspaceId !== focused.id
-            : focused?.kind === "project" && focused.id !== id ? ownership.projectByNode.get(node.id) !== focused.id : false);
+          focused?.kind === "workspace" && node.workspaceId !== focused.id;
         const nodeAlpha = cluster.opacity * (dimmedBranch ? 0.38 : 1);
         const emphasized = ancestry.has(node.id);
         if (presentationChanged) opacityByNode.set(node.id, emphasized ? Math.max(0.85, nodeAlpha) : nodeAlpha);
@@ -1092,7 +1091,11 @@ export function createOverviewRenderer(parentValue: unknown, options: OverviewMo
       if (anyHostLive() !== next.hosts.some(host => host.connection === "connected")) lastTime = 0;
       const agentsChanged = model.nodes !== next.nodes;
       catalog = input.catalog; view = input.view; model = next;
-      if (graphChanged) { logicalGroups = logicalProjects(model); for (const group of logicalGroups) contentDirty.add(group.id); }
+      if (graphChanged) {
+        logicalGroups = logicalProjects(model);
+        for (const group of logicalGroups) contentDirty.add(group.id);
+        focused = visibleScope(focused, logicalGroups);
+      }
       if (agentsChanged) agentById = new Map(model.nodes.map(node => [node.id, node]));
       if (catalogChanged) {
         owningHosts = new Map([...catalog.projects, ...catalog.workspaces, ...catalog.nodes].map(node => [node.id, node.hostId]));
