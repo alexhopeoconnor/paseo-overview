@@ -17,6 +17,9 @@ unchecking every project and applying shows **No projects selected**.
 Excluded projects remain available in the picker. Empty projects and each host's
 Unassigned area can be selected, and duplicate names include their host. Visible
 counts describe the selected set; Unassigned areas are counted separately.
+Workspaces without a project stay in their host's Unassigned area. Their focused
+header uses **Unassigned**, and they do not request or borrow a project icon.
+
 Only authoritative `logicalGroupId` metadata links projects. A group appears as
 one project with its workspaces directly beneath it. Each workspace shows its
 host on a separate line. Even an empty group or a single selected member has
@@ -256,6 +259,10 @@ Showing a project again displays current state without replaying retained events
 
 Native subagent coverage is the daemon's known resident roster. An unloaded
 parent is labelled unavailable, rather than shown as an empty known roster.
+Archived provider subagents stay hidden in passive snapshots and live updates.
+Archive updates advance observation cursors without producing activity; a newer
+unarchived descriptor can make the child visible again. Replayed descriptors and
+snapshot refreshes do not produce activity.
 Overview never creates, resumes or loads a provider session to fill that gap.
 Quiet working agents retain their reported status; elapsed silence is not a
 failure signal. Suspension retains the last coherent children, icons, selection
@@ -297,8 +304,11 @@ committed transform.
 
 ## Host requirements
 
+Source verification also runs all three TypeScript configurations and 420 unit tests against the candidate 0.22.4 fork SDK. The historical SDK pin remains for older-host API coverage; packaged-host acceptance remains a separate gate.
+
 The manifest admits the exact stable cores `0.17.6`, `0.19.0`, `0.21.1`,
-`0.21.2` and `0.21.5`, so a `0.21.5-workstation.N` host is admitted through its stable core.
+`0.21.2`, `0.21.5` and `0.22.4`, so a `0.22.4-workstation.N` host is admitted
+through its stable core. All earlier advertised cores remain accepted.
 Admission is not capability support. The plugin uses the public plugin SDK; its
 development pin remains `0.16.1`, and its `zod` 4.6.7 already matches the v0.21.5
 plugin peer. Two maintained host additions are used:
@@ -342,10 +352,11 @@ and `projects.getIcon` bytes must come from the current host client, and an icon
 revision must replace the cached bytes. Real host removal must release those
 subscriptions and must not replay the old host. The exact packaged-plugin runner
 remains `acceptance/packaged.cjs`; set `OVERVIEW_EXPECT_RUNTIME_VERSION` to the
-selected `0.21.5-workstation.N` package and use `required` for chat previews and
-client approval on that host.
+eventual exact `0.22.4-workstation.N` candidate package and use `required` for chat
+previews and client approval on that host. Source verification does not replace
+this packaged-host acceptance.
 
-To roll back Overview 0.13.1 on workstation.6, select the retained 0.13.0
+Historical rollback: to roll back Overview 0.13.1 on workstation.6, select the retained 0.13.0
 payload on that same host version. Keep 0.12.9 for earlier recovery. The older 0.12.8 payload belongs to the
 0.21.2 host rollback. Verify the exact package and plugin pair before switching.
 

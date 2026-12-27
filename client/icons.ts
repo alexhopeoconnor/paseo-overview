@@ -22,7 +22,11 @@ export class ProjectIcons {
 
   sync(projects: readonly ProjectRecord[], workspaces: readonly WorkspaceRecord[]): void {
     if (this.disposed || this.suspended) return;
-    const revisions = new Map(workspaces.map(workspace => [workspace.projectId, workspace.projectCustomIconRevision ?? "automatic"]));
+    const revisions = new Map<string, string>();
+    for (const workspace of workspaces) {
+      if (workspace.projectId === null) continue;
+      revisions.set(workspace.projectId, workspace.projectCustomIconRevision ?? "automatic");
+    }
     for (const project of projects) revisions.set(project.projectId, project.projectIconRevision ?? project.projectCustomIconRevision ?? "automatic");
     for (const [id, entry] of this.entries) if (!revisions.has(id)) { entry.token++; this.entries.delete(id); }
     for (const [id, revision] of revisions) {

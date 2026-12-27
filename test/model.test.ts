@@ -17,6 +17,30 @@ const workspace = (id: string): WorkspaceRecord => ({ id, projectId: "project", 
 const model = (agents: AgentRecord[], workspaces: WorkspaceRecord[], rosters = new Map<string, RosterState>()) => normalise({ hostId, agents, workspaces, rosters, projects: [], icons: new Map(), events: [], connection: "connected", revision: 1 });
 
 describe("graph ownership", () => {
+  it("presents projectless workspaces as Unassigned without borrowing grouped ownership or icons", () => {
+    const result = normalise({
+      hostId, projects: [{ projectId: "project", projectDisplayName: "Catalogue name", logicalGroupId: "group:one" }],
+      workspaces: [
+        { ...workspace("unowned"), projectId: null, projectDisplayName: null, projectRootPath: null },
+        { ...workspace("owned"), projectDisplayName: "Stale workspace name" },
+        { ...workspace("unknown"), projectId: "missing", projectDisplayName: null },
+      ], agents: [agent("a", "unowned"), agent("b", "owned")], rosters: new Map(),
+      icons: new Map([["project", "data:image/png;base64,aWNvbg=="]]), events: [], connection: "connected", revision: 1,
+    });
+    expect(result.workspaces.map(item => [item.projectId, item.projectName, item.projectDisplayId, item.iconUrl])).toEqual([
+      [null, "Unassigned", null, undefined],
+      ["project", "Catalogue name", "host:project:project", "data:image/png;base64,aWNvbg=="],
+      ["missing", "Unknown project", null, undefined],
+    ]);
+    expect(result.projects[0]).toMatchObject({ logicalGroupId: "group:one", groupingKnown: true, workspaceIds: ["host:workspace:owned"] });
+    const ownership = buildOwnershipIndex(result);
+    expect(ownership.projectByNode.has("host:workspace:unowned")).toBe(false);
+    expect(ownership.projectByNode.has("host:agent:a")).toBe(false);
+    const composed = composeHostSnapshots([{ id: hostId, label: "Host", status: "online" }], new Map([[hostId, result]]), 1);
+    expect(projectView(composed, [unassignedScopeId(hostId)]).model.workspaces.map(item => item.name)).toEqual(["unowned", "unknown"]);
+    expect(projectView(composed, ["host:project:project"]).model.workspaces.map(item => item.name)).toEqual(["owned"]);
+  });
+
   it("keeps distinct workspace identities even when project ownership is shared", () => {
     const result = model([agent("a", "one"), agent("b", "two")], [workspace("one"), workspace("two")]);
     expect(result.workspaces.map(item => item.agentIds)).toEqual([

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { ProjectIcons } from "../client/icons";
 import { ReadQueue } from "../client/transport";
-import type { ProjectIcon } from "../shared/observation";
+import type { ProjectIcon, WorkspaceRecord } from "../shared/observation";
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -12,6 +12,31 @@ async function flush() { for (let index = 0; index < 12; index++) await Promise.
 const project = (revision: string) => ({ projectId: "project", projectDisplayName: "Project", projectIconRevision: revision });
 
 describe("project icons", () => {
+  it("skips projectless icons and keeps real project revision precedence", async () => {
+    const read = vi.fn(async () => ({ mimeType: "image/png", data: "aWNvbg==" })), failed = vi.fn();
+    const icons = new ProjectIcons({ queue: new ReadQueue(), read, changed: vi.fn(), failed });
+    const workspaces: WorkspaceRecord[] = [
+      { id: "unowned", projectId: null, projectDisplayName: null, name: "Unowned", projectCustomIconRevision: "ignored" },
+      { id: "owned", projectId: "project", projectDisplayName: "Project", name: "Owned", projectCustomIconRevision: "stale" },
+      { id: "uncatalogued", projectId: "other", projectDisplayName: "Other", name: "Other", projectCustomIconRevision: "other-one" },
+    ];
+    icons.sync([project("one")], workspaces); await flush();
+    expect(read.mock.calls).toEqual([["project"], ["other"]]);
+    expect([...icons.urls.keys()].sort()).toEqual(["other", "project"]);
+
+    // Workspace revisions cannot override the authoritative project row.
+    icons.sync([project("one")], workspaces.map(workspace => ({ ...workspace, projectCustomIconRevision: "changed" })));
+    await flush();
+    expect(read.mock.calls).toEqual([["project"], ["other"], ["other"]]);
+    icons.sync([project("two")], workspaces.map(workspace => ({ ...workspace, projectCustomIconRevision: "changed" })));
+    await flush();
+    expect(read.mock.calls).toEqual([["project"], ["other"], ["other"], ["project"]]);
+    icons.sync([], [workspaces[0]]); await flush();
+    expect(icons.urls.size).toBe(0);
+    expect(read).toHaveBeenCalledTimes(4);
+    expect(failed).not.toHaveBeenCalled(); icons.dispose();
+  });
+
   it("preserves icons across suspension and ignores cancelled reads while refreshing", async () => {
     const cancelled = deferred<ProjectIcon | null>(), resumed = deferred<ProjectIcon | null>();
     const read = vi.fn().mockResolvedValueOnce({ mimeType: "image/png", data: "b2xk" })

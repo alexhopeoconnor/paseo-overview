@@ -11,9 +11,14 @@ toggles real member project IDs. Applying a changed filter returns to the
 filtered overview. Back visits workspace → project root → overview. Open chat
 must target the original host even with duplicate local IDs.
 The manifest test asserts the literal
-`0.17.6 || 0.19.0 || 0.21.1 || 0.21.2 || 0.21.5` admission range; the host still performs
+`0.17.6 || 0.19.0 || 0.21.1 || 0.21.2 || 0.21.5 || 0.22.4` admission range for
+Overview 0.13.2; the host still performs
 the semver check, and packaged acceptance remains the evidence that an exact
-`0.21.5-workstation.N` payload is admitted.
+`0.22.4-workstation.N` payload is admitted. The older advertised stable cores
+remain accepted. Candidate-host acceptance must separately verify passive
+snapshot capabilities, projectless directory pages and absent null-ID icon
+requests, archive/upsert cursor ordering, rewind, reconnect, replay suppression
+and newer reactivation; manifest admission alone does not establish those APIs.
 
 - `renderer.cjs` bundles the actual foreground and perspective-background passes.
   It checks cold loading, grouping, readable nodes, selection, stable depth
@@ -208,11 +213,13 @@ behavior. Set:
 
 For the supported workstation packages, use `required` for chat previews on
 every host. Set client approval to `not-present` on `0.17.6-workstation.2` and
-`required` on `0.19.0-workstation.1`, `0.21.1-workstation.N`, `0.21.2-workstation.N` and
-`0.21.5-workstation.N`. On the latter hosts the harness exercises the approval
-sheet for the exact plugin and serving host in its isolated browser. Select the
-exact `0.21.5-workstation.N` runtime version; the manifest admits `0.21.5`
-through its stable core.
+`required` on `0.19.0-workstation.1`, `0.21.1-workstation.N`, `0.21.2-workstation.N`,
+`0.21.5-workstation.N` and `0.22.4-workstation.N`. On the latter hosts the harness
+exercises the approval sheet for the exact plugin and serving host in its isolated
+browser. For the current candidate, select the eventual exact `0.22.4-workstation.N`
+package and runtime version; the manifest admits `0.22.4` through its stable core.
+The earlier host selections are retained for historical and rollback acceptance.
+The source candidate has not yet passed packaged-host acceptance.
 
 Every run requires the expectation values. The harness hashes the package before
 starting the daemon and fails on mismatch, then reads the prepared directory's
@@ -446,13 +453,13 @@ one warmup and three measured rounds on the same laptop with headless
 Chromium, SwiftShader, motion paused and background off. A separate run counted
 layout and delegation-planner calls.
 
-| Action | Classic median, synchronous ms | Compact median, synchronous ms | Compact layout / delegation calls |
-| --- | ---: | ---: | ---: |
-| Open 210-agent managed graph | 6,585.6 | 1,476.6 | 1 / 1 |
-| Open 258-agent graph including provider-native agents | 6,507.3 | 2,460.6 | 1 / 1 |
-| Routine event on the same collapsed member | 5,074.2 | 0.6 | 0 / 0 |
-| Metadata update | 41.0 | 38.3 | 1 / 0 |
-| Urgent event on the same hidden member | 4,565.7 | 2,073.5 | 1 / 1 |
+| Action                                                | Classic median, synchronous ms | Compact median, synchronous ms | Compact layout / delegation calls |
+| ----------------------------------------------------- | -----------------------------: | -----------------------------: | --------------------------------: |
+| Open 210-agent managed graph                          |                        6,585.6 |                        1,476.6 |                             1 / 1 |
+| Open 258-agent graph including provider-native agents |                        6,507.3 |                        2,460.6 |                             1 / 1 |
+| Routine event on the same collapsed member            |                        5,074.2 |                            0.6 |                             0 / 0 |
+| Metadata update                                       |                           41.0 |                           38.3 |                             1 / 0 |
+| Urgent event on the same hidden member                |                        4,565.7 |                        2,073.5 |                             1 / 1 |
 
 In the 210-agent graph, Compact displayed 52 individual agents and 35 groups,
 compared with 205 individual agents and two groups in Classic. In the
@@ -473,11 +480,11 @@ dependencies and Node 22.20.0 environment. The values below are warm medians
 across ten measured rounds after one warm-up; cold results remain separate.
 These medians average the two middle samples from the saved round totals.
 
-| Six-state aggregate | Baseline | Candidate | Reduction |
-| --- | ---: | ---: | ---: |
-| Depth-delegation planning | 108.67 s | 8.73 s | 91.96% |
-| Layout and planning with a fresh layout per state | 123.02 s | 11.16 s | 90.93% |
-| Layout and planning with reuse within each opening | 132.29 s | 10.98 s | 91.70% |
+| Six-state aggregate                                | Baseline | Candidate | Reduction |
+| -------------------------------------------------- | -------: | --------: | --------: |
+| Depth-delegation planning                          | 108.67 s |    8.73 s |    91.96% |
+| Layout and planning with a fresh layout per state  | 123.02 s |   11.16 s |    90.93% |
+| Layout and planning with reuse within each opening | 132.29 s |   10.98 s |    91.70% |
 
 The six states had 12 eligible delegation relationships apiece. Both versions
 found paths for 4, 7, 5, 7, 4 and 5 respectively, with identical route geometry
@@ -504,13 +511,13 @@ DPR 1, motion paused and background off. Balanced-depth and depth-off runs each
 matched 42 cases for IDs, membership, scope, events and geometry within 0.5 CSS
 pixels. Timing and invocation-count runs were separate.
 
-| Operation, balanced depth | Before routing changes, ms | After routing changes, ms |
-| --- | ---: | ---: |
-| Full graph update through two frames | 1,710 | 433 |
-| Expand the same group through two frames | 403 | 240 |
-| Apply project filter through two frames | 33 | 29 |
-| Clear project filter through two frames | 1,621 | 392 |
-| Resize round trip through two frames | 3,183 | 800 |
+| Operation, balanced depth                | Before routing changes, ms | After routing changes, ms |
+| ---------------------------------------- | -------------------------: | ------------------------: |
+| Full graph update through two frames     |                      1,710 |                       433 |
+| Expand the same group through two frames |                        403 |                       240 |
+| Apply project filter through two frames  |                         33 |                        29 |
+| Clear project filter through two frames  |                      1,621 |                       392 |
+| Resize round trip through two frames     |                      3,183 |                       800 |
 
 These are medians of two measured samples after warm-up. A separate single
 navigation reached the first hit-testable group in 2,444 versus 1,407 ms, with

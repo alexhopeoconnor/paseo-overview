@@ -11,7 +11,8 @@ export interface AgentRecord {
   waitingOn?: number;
 }
 export interface WorkspaceRecord {
-  id: string; projectId: string; name: string; projectDisplayName: string;
+  id: string; projectId: string | null; name: string; projectDisplayName: string | null;
+  projectRootPath?: string | null;
   projectCustomIconRevision?: string | null; background?: boolean; status?: string;
 }
 export interface ProjectRecord {
@@ -28,6 +29,8 @@ export interface NativeRecord {
   provider: string; title: string | null; description: string | null;
   status: "running" | "completed" | "failed" | "canceled";
   subtitle?: string | null; updatedAt?: string; toolCallId?: string | null;
+  /** Older hosts omit this field; null explicitly denotes an unarchived child. */
+  archivedAt?: string | null;
 }
 export interface RosterCursor { generation: string; revision: number }
 export interface RosterSnapshot {

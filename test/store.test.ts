@@ -3,7 +3,7 @@ import { createOverviewStore } from "../client/store";
 import { createOverviewHosts } from "../client/hosts";
 import { observeDirectory, ReadGate, ReadQueue, type DirectoryChange, type DirectoryPage, type Observation, type OverviewApi } from "../client/transport";
 import { isHostAuthoritative, isHostLive } from "../shared/hosts";
-import type { AgentRecord, NativeRecord, ProjectIcon, RosterSnapshot } from "../shared/observation";
+import type { AgentRecord, NativeRecord, ProjectIcon, RosterSnapshot, WorkspaceRecord } from "../shared/observation";
 import { BubbleStore } from "../client/bubbles";
 import { ActivityTracker } from "../client/activity";
 import { COMMUNICATION_TTL_MS, lastContactLabel } from "../client/communications";
@@ -40,11 +40,11 @@ const roster: RosterSnapshot = { parentAgentId: "parent", availability: "residen
 const pageInfo = { nextCursor: null, hasMore: false };
 const disposals: Array<() => void> = [];
 
-function setup(options: { acknowledgement?: Promise<object>; observeActivity?: boolean; agent?: AgentRecord } = {}) {
+function setup(options: { acknowledgement?: Promise<object>; observeActivity?: boolean; agent?: AgentRecord; workspaces?: WorkspaceRecord[] } = {}) {
   const observations: FakeObservation<unknown>[] = [];
   const directory = new FakeObservation({ entries: [{ agent: options.agent ?? parent }], pageInfo });
   const workspace = new FakeObservation({
-    entries: [{ id: "workspace", projectId: "project", name: "Workspace", projectDisplayName: "Project" }], pageInfo,
+    entries: options.workspaces ?? [{ id: "workspace", projectId: "project", name: "Workspace", projectDisplayName: "Project" }], pageInfo,
   });
   const events = new FakeObservation(options.acknowledgement ?? {});
   observations.push(directory, workspace, events);
@@ -61,7 +61,7 @@ function setup(options: { acknowledgement?: Promise<object>; observeActivity?: b
     respondToPermission: vi.fn(() => { throw new Error("forbidden permission response"); }),
   };
   const listAgents = vi.fn(async (_options: unknown) => ({ ...(await directory.ready), subscription: directory }));
-  const listWorkspaces = vi.fn(async (_options: unknown) => ({ ...(await workspace.ready), subscription: workspace }));
+  const listWorkspaces = vi.fn(async (_options: unknown): Promise<DirectoryPage<WorkspaceRecord>> => ({ ...(await workspace.ready), subscription: workspace }));
   const subscribeTimeline = vi.fn((id: string, handler: (value: unknown) => void) => {
     timelineHandlers.set(id, handler);
     const release = vi.fn(async () => { if (timelineHandlers.get(id) === handler) timelineHandlers.delete(id); });
@@ -90,6 +90,114 @@ beforeEach(() => { vi.useFakeTimers(); });
 afterEach(() => { for (const dispose of disposals.splice(0)) dispose(); vi.useRealTimers(); });
 
 describe("Overview observations", () => {
+  it("observes nullable workspace pages and replays projectless ownership changes without activity", async () => {
+    const test = setup();
+    const first: DirectoryPage<WorkspaceRecord> = {
+      entries: [
+        { id: "unowned-snapshot", projectId: null, projectDisplayName: null, projectRootPath: null, name: "Unowned snapshot" },
+        ...Array.from({ length: 199 }, (_, index) => ({ id: `owned-${index}`, projectId: "project", projectDisplayName: "Project", name: `Owned ${index}` })),
+      ],
+      pageInfo: { nextCursor: "second", hasMore: true }, sync: { generation: "directory", headSeq: 1 },
+    };
+    const observation = new FakeObservation(first), second = deferred<DirectoryPage<WorkspaceRecord>>();
+    test.listWorkspaces.mockImplementation(async input => (input as { page?: { cursor?: string } }).page?.cursor
+      ? second.promise : { ...first, subscription: observation });
+    await test.store.start(); await flush();
+    expect(test.store.model.readiness.workspaces).toBe(false);
+    observation.emit({ type: "workspace_update", payload: {
+      kind: "upsert", workspace: { id: "late", projectId: null, projectDisplayName: null, projectRootPath: null, name: "Unowned" },
+      generation: "directory", seq: 2,
+    } });
+    second.resolve({ entries: [{ id: "late", projectId: "project", projectDisplayName: "Stale project", name: "Stale" }], pageInfo });
+    await flush(); await vi.advanceTimersByTimeAsync(50);
+    expect(test.store.model.workspaces).toHaveLength(201);
+    expect(test.store.model.workspaces.find(item => item.id === "host:workspace:unowned-snapshot")).toMatchObject({
+      projectId: null, projectDisplayId: null, projectName: "Unassigned", iconUrl: undefined,
+    });
+    expect(test.store.model.workspaces.find(item => item.id === "host:workspace:late")).toMatchObject({
+      name: "Unowned", projectId: null, projectDisplayId: null, projectName: "Unassigned", iconUrl: undefined,
+    });
+    expect(test.store.model.projects[0].workspaceIds).toHaveLength(199);
+    expect(test.store.model.readiness.workspaces).toBe(true);
+    expect(test.readIcon.mock.calls).toEqual([["project"]]);
+
+    observation.emit({ type: "workspace_update", payload: {
+      kind: "upsert", workspace: { id: "late", projectId: "project", projectDisplayName: null, name: "Now owned" },
+      generation: "directory", seq: 3,
+    } });
+    await flush(); await vi.advanceTimersByTimeAsync(50);
+    expect(test.store.model.workspaces.find(item => item.id === "host:workspace:late")).toMatchObject({
+      projectId: "project", projectDisplayId: "host:project:project", projectName: "Project",
+    });
+    expect(test.store.model.projects[0].workspaceIds).toHaveLength(200);
+    observation.emit({ type: "workspace_update", payload: {
+      kind: "upsert", workspace: { id: "late", projectId: null, projectDisplayName: null, name: "Unowned again" },
+      generation: "directory", seq: 4,
+    } });
+    await flush(); await vi.advanceTimersByTimeAsync(50);
+    expect(test.store.model.projects[0].workspaceIds).toHaveLength(199);
+    expect(test.store.model.workspaces.find(item => item.id === "host:workspace:late")?.projectName).toBe("Unassigned");
+    expect(test.readIcon.mock.calls).toEqual([["project"]]);
+    expect(test.store.model.events).toEqual([]);
+    for (const forbidden of Object.values(test.mutations)) expect(forbidden).not.toHaveBeenCalled();
+    expect(test.failed).not.toHaveBeenCalled();
+  });
+
+  it.each(["replacement", "subscription_restored", "reconnect"])("keeps archived children absent across %s without false activity or pending previews", async mode => {
+    const test = setup();
+    let current: RosterSnapshot = { ...roster, subagents: [{ ...child, archivedAt: "2026-12-27T00:00:00Z" }] };
+    test.readRoster.mockImplementation(async () => current);
+    await test.store.start(); await flush(); await vi.advanceTimersByTimeAsync(50);
+    const nativeChildren = () => test.store.model.nodes.filter(node => node.kind === "provider-subagent");
+    const upsert = (revision: number, archivedAt: string | null, status: NativeRecord["status"] = "running") => test.events.emit({
+      type: "agent.provider_subagents.update", payload: {
+        kind: "upsert", subagent: { ...child, archivedAt, status }, cursor: { generation: "one", revision },
+      },
+    });
+    expect(nativeChildren()).toEqual([]);
+    upsert(2, "2026-12-27T00:00:00Z", "failed");
+    upsert(1, null); await vi.advanceTimersByTimeAsync(50);
+    expect(nativeChildren()).toEqual([]);
+    expect(test.store.model.events).toEqual([]);
+    upsert(3, null); await vi.advanceTimersByTimeAsync(50);
+    expect(nativeChildren()).toHaveLength(1);
+    expect(test.store.model.events).toMatchObject([{ kind: "activity", text: "Subagent started" }]);
+    test.events.emit({ type: "agent.provider_subagents.update", payload: {
+      kind: "timeline", parentAgentId: "parent", subagentId: "child", epoch: "e", seq: 1,
+      item: { type: "assistant_message", text: "Pending child text" }, timestamp: "now",
+    } });
+    await vi.advanceTimersByTimeAsync(50);
+    const observed = test.store.model.events.length;
+    upsert(4, "2026-12-27T00:00:01Z", "completed");
+    upsert(6, "2026-12-27T00:00:01Z", "failed");
+    upsert(5, null);
+    test.events.emit({ type: "agent.provider_subagents.update", payload: {
+      kind: "timeline", parentAgentId: "parent", subagentId: "child", epoch: "e", seq: 2,
+      item: { type: "assistant_message", text: "Late archived output" }, timestamp: "now",
+    } });
+    await vi.advanceTimersByTimeAsync(900);
+    expect(nativeChildren()).toEqual([]);
+    expect(test.store.model.events).toHaveLength(observed);
+    expect(test.store.model.events.some(event => event.displayOnly || event.kind === "finished" || event.kind === "error")).toBe(false);
+
+    current = { ...current, cursor: { generation: "after-refresh", revision: 1 } };
+    if (mode === "reconnect") { test.store.setConnection("disconnected"); test.store.setConnection("connected"); }
+    else test.timelineHandlers.get("parent")!({ event: { type: mode } });
+    await flush(); await vi.advanceTimersByTimeAsync(50);
+    expect(test.readRoster).toHaveBeenCalledTimes(2);
+    expect(nativeChildren()).toEqual([]);
+    expect(test.store.model.events.some(event => event.displayOnly || event.kind === "finished" || event.kind === "error")).toBe(false);
+    test.events.emit({ type: "agent.provider_subagents.update", payload: {
+      kind: "upsert", subagent: { ...child, archivedAt: null }, cursor: { generation: "after-refresh", revision: 2 }, replayed: true,
+    } });
+    const beforeReplay = test.store.model.events.length;
+    await vi.advanceTimersByTimeAsync(50);
+    expect(nativeChildren()).toHaveLength(1);
+    expect(test.store.model.events).toHaveLength(beforeReplay);
+    for (const forbidden of Object.values(test.mutations)) expect(forbidden).not.toHaveBeenCalled();
+    expect(test.failed).not.toHaveBeenCalled();
+  });
+
   it("waits for event acknowledgement and makes only passive reads", async () => {
     const ack = deferred<object>(), test = setup({ acknowledgement: ack.promise });
     const pending = test.store.start(); await flush();

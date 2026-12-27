@@ -16,6 +16,73 @@ function deferred<T>() {
 async function flush() { for (let index = 0; index < 12; index++) await Promise.resolve(); }
 
 describe("passive provider rosters", () => {
+  it("filters archived snapshots while retaining legacy and explicitly unarchived children", async () => {
+    const activity = vi.fn();
+    const retained = [child, { ...child, id: "unarchived", archivedAt: null }];
+    const tracker = new RosterTracker({
+      queue: new ReadQueue(), read: async () => snapshot(5, [
+        ...retained,
+        ...(["running", "completed", "failed"] as const).map(status => ({ ...child, id: status, status, archivedAt: "2026-12-27T00:00:00Z" })),
+        { ...child, id: "foreign", parentAgentId: "other" },
+      ]), changed: vi.fn(), failed: vi.fn(), activity,
+    });
+    tracker.setParents([parent]); await flush();
+    expect(tracker.state(parent.id)).toEqual({ availability: "resident", freshness: "current", subagents: retained });
+    expect(activity).not.toHaveBeenCalled(); tracker.dispose();
+  });
+
+  it("removes archived upserts silently, advances their cursor and accepts newer reactivation", async () => {
+    const activity = vi.fn(), changed = vi.fn(), read = vi.fn(async () => snapshot());
+    const tracker = new RosterTracker({ queue: new ReadQueue(), read, changed, failed: vi.fn(), activity });
+    tracker.setParents([parent]); await flush(); changed.mockClear();
+    tracker.receive({ kind: "upsert", subagent: { ...child, status: "failed", archivedAt: "2026-12-27T00:00:00Z" }, cursor: { generation: "first", revision: 4 } });
+    expect(tracker.state(parent.id)?.subagents).toEqual([]);
+    expect(changed).toHaveBeenCalledOnce();
+    expect(activity).not.toHaveBeenCalled();
+    for (const revision of [2, 4]) tracker.receive({ kind: "upsert", subagent: child, cursor: { generation: "first", revision } });
+    expect(tracker.state(parent.id)?.subagents).toEqual([]);
+    expect(changed).toHaveBeenCalledOnce();
+
+    // A late terminal archive still advances the cursor without finishing work.
+    tracker.receive({ kind: "upsert", subagent: { ...child, status: "completed", archivedAt: "2026-12-27T00:00:01Z" }, cursor: { generation: "first", revision: 6 } });
+    tracker.receive({ kind: "upsert", subagent: child, cursor: { generation: "first", revision: 5 } });
+    expect(tracker.state(parent.id)?.subagents).toEqual([]);
+    expect(activity).not.toHaveBeenCalled();
+    const reactivated = { ...child, archivedAt: null };
+    tracker.receive({ kind: "upsert", subagent: reactivated, cursor: { generation: "first", revision: 7 } });
+    expect(tracker.state(parent.id)?.subagents).toEqual([reactivated]);
+    expect(activity).toHaveBeenCalledExactlyOnceWith(parent.id, reactivated, undefined);
+    expect(read).toHaveBeenCalledOnce(); tracker.dispose();
+  });
+
+  it("reconciles buffered archives by revision and suppresses replayed reactivation activity", async () => {
+    const pending = deferred<RosterSnapshot>(), activity = vi.fn();
+    const tracker = new RosterTracker({ queue: new ReadQueue(), read: () => pending.promise, changed: vi.fn(), failed: vi.fn(), activity });
+    tracker.setParents([parent]);
+    tracker.receive({ kind: "upsert", subagent: { ...child, archivedAt: "2026-12-27T00:00:00Z" }, cursor: { generation: "first", revision: 4 } });
+    tracker.receive({ kind: "upsert", subagent: child, cursor: { generation: "first", revision: 3 } });
+    pending.resolve(snapshot()); await flush();
+    expect(tracker.state(parent.id)?.subagents).toEqual([]);
+    expect(activity).not.toHaveBeenCalled();
+    tracker.receive({ kind: "upsert", subagent: child, cursor: { generation: "first", revision: 4 } });
+    expect(tracker.state(parent.id)?.subagents).toEqual([]);
+    tracker.receive({ kind: "upsert", subagent: { ...child, archivedAt: null }, cursor: { generation: "first", revision: 5 }, replayed: true });
+    expect(tracker.state(parent.id)?.subagents).toEqual([{ ...child, archivedAt: null }]);
+    expect(activity).not.toHaveBeenCalled(); tracker.dispose();
+  });
+
+  it("uses an archived snapshot when an older parser strips the archive update cursor", async () => {
+    const read = vi.fn().mockResolvedValueOnce(snapshot()).mockResolvedValueOnce(snapshot(3, [{ ...child, archivedAt: "2026-12-27T00:00:00Z" }]));
+    const activity = vi.fn();
+    const tracker = new RosterTracker({ queue: new ReadQueue(), read, changed: vi.fn(), failed: vi.fn(), activity });
+    tracker.setParents([parent]); await flush();
+    tracker.receive({ kind: "upsert", subagent: { ...child, status: "completed", archivedAt: "2026-12-27T00:00:00Z" } });
+    await flush();
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(tracker.state(parent.id)).toEqual({ availability: "resident", freshness: "current", subagents: [] });
+    expect(activity).not.toHaveBeenCalled(); tracker.dispose();
+  });
+
   it("replays a removal during snapshot and rejects delayed descriptor revisions", async () => {
     const pending = deferred<RosterSnapshot>();
     const tracker = new RosterTracker({ queue: new ReadQueue(), read: () => pending.promise, changed: vi.fn(), failed: vi.fn() });

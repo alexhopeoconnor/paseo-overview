@@ -478,11 +478,11 @@ export function createOverviewStore(options: Options) {
       await Promise.all([
         loadProjects(),
         register(observeDirectory<AgentEntry>({
-          read: async (cursor, subscribe) => await options.paseo.agents.list({
+          read: async (cursor, subscribe): Promise<DirectoryPage<AgentEntry>> => await options.paseo.agents.list({
             scope: "active", includeBackground: true, sync: {},
             sort: [{ key: "created_at", direction: "asc" }],
             page: { limit: 200, ...(cursor ? { cursor } : {}) }, ...(subscribe ? { subscribe: {} } : {}),
-          }) as unknown as DirectoryPage<AgentEntry>,
+          }),
           run: work => ownedQueue.run(work),
           id: entry => entry.agent.id, version: entry => entry.syncSeq,
           change: message => {
@@ -502,10 +502,10 @@ export function createOverviewStore(options: Options) {
           }, freshness: state => setDirectoryFreshness("agents", state), failed, alive,
         })),
         register(observeDirectory<WorkspaceRecord & { syncSeq?: number }>({
-          read: async (cursor, subscribe) => await options.paseo.workspaces.list({
+          read: async (cursor, subscribe): Promise<DirectoryPage<WorkspaceRecord & { syncSeq?: number }>> => await options.paseo.workspaces.list({
             includeBackground: true, sync: {}, sort: [{ key: "project_id", direction: "asc" }],
             page: { limit: 200, ...(cursor ? { cursor } : {}) }, ...(subscribe ? { subscribe: {} } : {}) },
-          ) as unknown as DirectoryPage<WorkspaceRecord & { syncSeq?: number }>,
+          ),
           run: work => ownedQueue.run(work),
           id: workspace => workspace.id, version: workspace => workspace.syncSeq,
           change: message => {

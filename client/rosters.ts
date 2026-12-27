@@ -87,10 +87,15 @@ export class RosterTracker {
     if (!cursor || !entry.cursor || cursor.generation !== entry.cursor.generation || cursor.revision <= entry.cursor.revision) return;
     const children = new Map(entry.state.subagents.map(child => [child.id, child]));
     if (update.kind === "upsert") {
-      const previous = children.get(update.subagent.id);
-      children.set(update.subagent.id, update.subagent);
-      if (live && !update.replayed && previous?.status !== update.subagent.status) {
-        this.options.activity?.(update.subagent.parentAgentId, update.subagent, previous);
+      if (update.subagent.archivedAt != null) {
+        // Archive descriptors are removals, but still advance the validated cursor.
+        children.delete(update.subagent.id);
+      } else {
+        const previous = children.get(update.subagent.id);
+        children.set(update.subagent.id, update.subagent);
+        if (live && !update.replayed && previous?.status !== update.subagent.status) {
+          this.options.activity?.(update.subagent.parentAgentId, update.subagent, previous);
+        }
       }
     } else children.delete(update.subagentId);
     entry.cursor = cursor;
@@ -118,7 +123,8 @@ export class RosterTracker {
       entry.state = {
         availability: snapshot.availability,
         freshness: "current",
-        subagents: snapshot.availability === "resident" ? snapshot.subagents.filter(child => child.parentAgentId === parentId) : [],
+        subagents: snapshot.availability === "resident"
+          ? snapshot.subagents.filter(child => child.parentAgentId === parentId && child.archivedAt == null) : [],
       };
       for (const update of entry.buffered.sort((a, b) => a.cursor!.revision - b.cursor!.revision)) this.apply(entry, update, false);
       this.options.changed();

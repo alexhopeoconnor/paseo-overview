@@ -121,7 +121,7 @@ export function normalise(input: {
   }
   const edges: OverviewEdge[] = [];
   for (const workspace of input.workspaces) {
-    if (!projects.has(workspace.projectId)) continue;
+    if (workspace.projectId === null || !projects.has(workspace.projectId)) continue;
     const id = displayId(hostId, "workspace", workspace.id);
     edges.push({ id: `member:${id}`, source: displayId(hostId, "project", workspace.projectId), target: id, kind: "membership" });
   }
@@ -157,7 +157,8 @@ export function normalise(input: {
         id, hostId, projectId: workspace.projectId,
         projectDisplayId: known ? displayId(hostId, "project", known.projectId) : null,
         name: workspace.name,
-        projectName: known?.projectDisplayName || workspace.projectDisplayName,
+        projectName: workspace.projectId === null ? "Unassigned"
+          : known?.projectDisplayName || workspace.projectDisplayName || "Unknown project",
         iconUrl: workspace.projectId ? input.icons.get(workspace.projectId) : undefined,
         agentIds: nodes.filter(node => node.workspaceId === id).map(node => node.id),
       };
