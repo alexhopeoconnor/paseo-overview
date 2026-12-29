@@ -7,6 +7,18 @@ A read-only view of project, workspace and agent activity, contributed as a sepa
 **Overview** page in Paseo. The existing workspace, chat and editor surfaces keep
 their normal behaviour.
 
+**Overview** defaults to readable logical-project cards and a named task list.
+State filters affect the task list while project context stays visible. **Find**
+searches project aliases, workspaces and agents within the selected catalogue;
+project/workspace navigation changes semantic scope. Inspecting a result preserves
+unread state and offers the correct-host chat destination. **Spatial** retains the
+existing activity map and saved appearance as an alternate view. See
+[the interaction guide](OVERVIEW.md) for navigation, coverage and keyboard behavior.
+
+The following graph descriptions apply to Spatial. Operational text uses ordinary
+layout rather than scene scaling. Compact panels give Tasks and project context the available height instead of splitting a small viewport. New mode/filter/panel/history choices are client-session
+presentation only, with a bounded 20-entry return history and no settings migration.
+
 **All hosts** and **All projects** are the defaults. The host selector chooses
 all configured hosts or one host. The project selector is a separate multi-select
 filter: search the complete catalogue, check projects, then **Apply** once to fit
@@ -52,7 +64,7 @@ chosen; it never silently becomes All projects.
 Applying a changed filter returns to the overview of that selected set. An agent
 selection is retained if still visible, and group expansion preferences survive.
 Focus is independent: clicking a displayed graph still brings it forward, and
-Back goes from a workspace to its visible project root, then to the filtered overview. Changing
+Back restores explicit navigation history; Fleet and the project breadcrumb navigate directly to ancestors. Changing
 the host selection resets the project filter to All projects for those hosts.
 These choices belong to the current client session, not the host-shared appearance
 settings.
@@ -75,7 +87,7 @@ Selecting an agent opens a compact floating details card without resizing the
 graph. Its node, ancestors and ownership path receive a blue selection treatment,
 separate from green working activity. Hover or keyboard focus previews the path;
 arrow keys move between parents, children and siblings. Escape or a background
-click closes details first; another returns to the filtered overview. The graph has no
+click closes details first; another follows the same Back history as the header. The graph has no
 wheel zoom or orbit controls; browser zoom remains available.
 
 Confirmed removals re-fit the graph when visible packing changes, retaining
@@ -101,7 +113,7 @@ group-level route. Recent communication details remain available for the longer
 observation window, independently of animation. While visible, quiet last-contact
 ages refresh once a minute until the retained metadata expires.
 
-**Fullscreen graph** expands the Overview container, including its header,
+**Fullscreen** expands the Overview container, including its header,
 bubbles and details, while leaving the surrounding Paseo navigation outside it.
 The existing graph stays mounted. **Exit fullscreen** or Escape restores the
 normal view with selection, focus and expansion intact. While fullscreen is
@@ -165,8 +177,11 @@ reduce its range. Centres stay fixed, and hover or inspection holds movement.
 Project/workspace focus is explicit and still works when automatic depth is off.
 Selection, ownership links, labels and attention badges stay in the foreground.
 
-Use **Appearance** for quick theme/background choices, or open **Settings →
-Plugins → Overview → Appearance** for the full controls:
+In **Spatial**, use **Appearance** for quick theme/background choices and
+**Pause**/**Resume** to freeze or resume animation. In readable **Overview**,
+those graph-toolbar controls are omitted while **Fullscreen** remains available
+on supported browsers; open **Settings → Plugins → Overview → Appearance** for
+theme choices and the full controls:
 
 - **Theme:** Follow Paseo, Light or Dark. The override affects Overview only;
   Follow Paseo uses the application's effective theme, including custom themes.
@@ -195,14 +210,16 @@ frozen cloud while other hosts continue; returning does not replay missed feeds.
 navigation can still redraw. Background rendering shares the graph's WebGL
 renderer and fails independently, leaving the graph usable if a shader fails.
 
-Phones open a touch graph of collapsed logical-project and ungrouped project roots with live icons and activity
-halos. Tap a project to see its workspaces, then a workspace to reveal its connected branches. The
-header follows the current scope, with Back navigation and scoped counts. Agent
+Phones also open in the readable project-summary and task view; switching to
+**Spatial** opens the touch graph of collapsed logical-project and ungrouped
+project roots with live icons and activity halos. Tap a project to see its
+workspaces, then a workspace to reveal its connected branches. The header
+follows the current scope, with Back navigation and scoped counts. Agent
 identity, selection and explicit inactive groups match desktop; details open in
 the host modal. The native graph uses React Native views and animation, without
-WebGL or speech bubbles. The same touch graph is available if browser graphics
-are unavailable. **Pause motion**, backgrounding and reduced-motion preferences
-stop animations while status remains readable.
+WebGL or speech bubbles. The same touch graph is available in Spatial if browser
+graphics are unavailable. **Pause**/**Resume**, backgrounding and reduced-motion
+preferences stop animations while status remains readable.
 
 ## Observation and coverage
 
@@ -304,10 +321,11 @@ committed transform.
 
 ## Host requirements
 
-Source verification checks all three TypeScript configurations against both the
-locked `@getpaseo/plugin` `0.16.1` SDK and the candidate `0.23.0` fork SDK exports.
-Unit tests use the locked SDK. These checks preserve older-host API coverage;
-packaged-host interoperability remains a separate acceptance gate.
+Source verification checks all three TypeScript configurations against the
+locked `@getpaseo/plugin` `0.16.1` SDK; unit tests use that same pin. Prepared
+0.23.0 fork tooling supplies the source compiler/Hermes check. Exact packaged
+0.22.4-workstation.1 interoperability is a separate acceptance gate; neither
+source tooling nor manifest admission implies that a newer host is installed.
 
 The manifest admits the exact stable cores `0.17.6`, `0.19.0`, `0.21.1`,
 `0.21.2`, `0.21.5`, `0.22.4` and `0.23.0`, so a `0.23.0-workstation.N` host is admitted
@@ -360,10 +378,11 @@ swaps: exactly one event and timeline observation may remain, the passive roster
 and `projects.getIcon` bytes must come from the current host client, and an icon
 revision must replace the cached bytes. Real host removal must release those
 subscriptions and must not replay the old host. The exact packaged-plugin runner
-remains `acceptance/packaged.cjs`; set `OVERVIEW_EXPECT_RUNTIME_VERSION` to the
-eventual exact `0.23.0-workstation.N` candidate package and use `required` for chat
-previews and client approval on that host. Source verification does not replace
-this packaged-host acceptance.
+remains `acceptance/packaged.cjs`; the 0.14.0 candidate targets the retained exact
+`0.22.4-workstation.1` package and uses `required` for chat previews, client approval
+and predecessor rollback. Source verification does not replace this packaged-host
+acceptance. The installed Overview 0.13.2 payload is the current rollback input;
+future host upgrades need their own exact package/plugin validation.
 
 Historical rollback: to roll back Overview 0.13.1 on workstation.6, select the retained 0.13.0
 payload on that same host version. Keep 0.12.9 for earlier recovery. The older 0.12.8 payload belongs to the
@@ -391,6 +410,8 @@ plugin Docker builder. The TypeScript configurations separately check the
 cross-platform screen, browser-only scene and server handlers. The tests cover
 ownership, passive host reads, snapshot races, icon revisions, activity bounds,
 empty-to-populated loading, suspension, stable identity, explicit grouping,
+operational projection, search/finder ranking, contrast adjustment, scoped
+workspace views, representative 319/1,000-agent fixtures,
 branch layout, routed geometry, preview assembly, fullscreen ownership, bounded
 depth, once-only pulse/feed arrivals, persisted appearance, multi-host isolation,
 archive/background presentation, structured communication dedup and room
@@ -431,8 +452,11 @@ is found; browser-only rendering changes do not add an unrelated device gate.
 
 ## Source layout
 
-- `index.client.tsx`, `client/screen.tsx`, `client/native.tsx`: contributed UI.
-- `client/header.tsx`, `agent-details.tsx`, `presentation.ts`: toolbar and shared interaction state.
+- `index.client.tsx`, `client/screen.tsx`, `client/native.tsx`: contributed UI, default readable overview wiring and Spatial/native switching.
+- `client/header.tsx`, `agent-details.tsx`, `shared/presentation.ts`, `client/presentation.ts`, `client/scene/navigation.ts`: toolbar, agent details, session navigation/history and keyboard focus/anchor restoration.
+- `client/operations.ts`, `client/search.ts`, `client/operational-view.tsx`, `client/finder.tsx`, `client/inspector.tsx`, `client/readable-theme.ts`: readable fleet/project/workspace surfaces, status filtering, catalogue search, contrast adjustments and read-only inspector.
+- `client/focus-view.ts`, `shared/renderer.ts`: scoped workspace relationship projection (diagram cap above 60 agents) and renderer contracts.
+- `client/logical-projects.ts`, `client/project-filter.ts`, `client/appearance-policy.ts`: logical-root grouping, multi-project filter projection and effective appearance policy.
 - `client/native-layout.ts`, `native-node.tsx`, `native-motion.ts`: touch graph.
 - `client/identity.ts` and `client/appearance.ts` define visual identity and styling.
 - `client/status.ts` and `client/collapse.ts` classify routine completion attention and group settled branches.

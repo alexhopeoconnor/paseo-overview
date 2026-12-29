@@ -63,7 +63,7 @@ describe("shared Overview presentation", () => {
     const restored = recallPresentation("session-test");
     expect(restored).toEqual(state);
     expect(restored.groups).not.toBe(state.groups);
-    expect(Object.keys(restored).sort()).toEqual(["groups", "hostFilter", "motion", "projectFilter", "scope", "selectedId"]);
+    expect(Object.keys(restored).sort()).toEqual(["finderQuery", "groups", "history", "hostFilter", "mode", "motion", "pane", "projectFilter", "scope", "selectedId", "taskFilter"]);
     expect(recallPresentation("unrelated-test").groups.size).toBe(0);
   });
 
@@ -91,6 +91,49 @@ describe("shared Overview presentation", () => {
     expect(scopedNodes(model, { kind: "unassigned", id: unassignedScopeId("presentation-test") }).map(node => node.id)).toEqual(["unassigned"]);
     expect(parentScope({ kind: "workspace", id: "workspace" }, model)).toEqual({ kind: "project", id: "project" });
     expect(parentScope({ kind: "project", id: "project" }, model)).toBeNull();
+  });
+});
+
+describe("operational navigation", () => {
+  it("returns from a finder jump with its filter, query and stable return anchor", () => {
+    let state = reducePresentation(initialPresentation(), { type: "set-task-filter", filter: "working" });
+    state = reducePresentation(state, { type: "set-pane", pane: "context" });
+    state = reducePresentation(state, { type: "set-finder-query", query: "same name" });
+    state = reducePresentation(state, { type: "navigate", scope: { kind: "workspace", id: "workspace" }, selectedId: "agent",
+      focusKey: "overview-find", listAnchor: { entityId: "agent-old", offsetPx: -8 } });
+    expect(state.pane).toBe("tasks");
+    state = reducePresentation(state, { type: "expand-group", id: "group" });
+    state = reducePresentation(state, { type: "set-task-filter", filter: "errors" });
+    state = reducePresentation(state, { type: "back" });
+    expect(state.scope).toBeNull(); expect(state.selectedId).toBeNull(); expect(state.pane).toBe("context");
+    expect(state.taskFilter).toBe("working"); expect(state.finderQuery).toBe("same name");
+    expect(state.restore).toEqual({ focusKey: "overview-find", listAnchor: { entityId: "agent-old", offsetPx: -8 } });
+    expect(state.groups.get("group")).toBe("expanded");
+  });
+  it("preserves selection across status filters and view switches without changing observation", () => {
+    let state = reducePresentation(initialPresentation(), { type: "select", id: "agent" });
+    state = reducePresentation(state, { type: "set-task-filter", filter: "errors" });
+    state = reducePresentation(state, { type: "set-mode", mode: "spatial",
+      listAnchor: { entityId: "agent", offsetPx: -24 } });
+    expect(state.selectedId).toBe("agent"); expect(state.taskFilter).toBe("errors");
+    state = reducePresentation(state, { type: "back" });
+    expect(state.mode).toBe("overview"); expect(state.selectedId).toBe("agent");
+    expect(state.restore).toEqual({ focusKey: "overview-view-switch", listAnchor: { entityId: "agent", offsetPx: -24 } });
+  });
+  it("bounds history and keeps keystrokes, selection and group expansion out of it", () => {
+    let state = initialPresentation();
+    for (let index = 0; index < 35; index++) state = reducePresentation(state, { type: "navigate", scope: { kind: "workspace", id: `w${index}` } });
+    expect(state.history).toHaveLength(20);
+    state = reducePresentation(state, { type: "set-finder-query", query: "typing" });
+    state = reducePresentation(state, { type: "select", id: "agent" });
+    state = reducePresentation(state, { type: "expand-group", id: "group" });
+    expect(state.history).toHaveLength(20);
+    expect(Object.keys(state.history[0]!.location).sort()).toEqual(["finderQuery", "hostFilter", "mode", "pane", "projectFilter", "scope", "selectedId", "taskFilter"]);
+  });
+  it("explicit host/project filtering clears return points that could silently widen the selection", () => {
+    const state = reducePresentation(initialPresentation(), { type: "navigate", scope: { kind: "workspace", id: "workspace" } });
+    expect(reducePresentation(state, { type: "set-project-filter", projectIds: [] }).history).toEqual([]);
+    expect(reducePresentation(state, { type: "set-host-filter", hostId: "another-host" }).history).toEqual([]);
   });
 });
 

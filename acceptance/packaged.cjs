@@ -43,6 +43,89 @@ async function sha256(file) {
   return hash.digest("hex");
 }
 
+const inspectionMutationPattern = /^(?:create_agent_request|agent\.create\.request|send_agent_message_request|agent\.message\.send\.request|agent\.stop\.request|stop_agent_request|archive_agent_request|agent\.archive\.request|workspace\.clear_attention\.request|agent\.clear_attention\.request|permission_response|project\.grouping\.set\.request)$/;
+
+/** The candidate defaults to readable Overview. Legacy spatial checks opt in explicitly. */
+async function ensureSpatial(root, label = "Spatial view") {
+  const viewSwitch = root.getByTestId("overview-view-switch");
+  await viewSwitch.waitFor({ state: "visible" });
+  if (await viewSwitch.getAttribute("aria-label") === "Switch to Spatial view") await viewSwitch.click();
+  await root.getByTestId("overview-canvas-host").locator("canvas").waitFor({ state: "visible" });
+  assert.equal(await viewSwitch.getAttribute("aria-label"), "Switch to readable Overview", `${label} exposes return to readable Overview`);
+}
+
+/** Post-passive-gate checks on the actual default readable Overview surface. */
+async function checkDefaultReadableNavigation({ page, agents, approvalServerId, expectedHostLabel, output, browserRequests }) {
+  await page.getByTestId("overview-operational").waitFor({ state: "visible" });
+  assert.equal(await page.getByTestId("overview-view-switch").getAttribute("aria-label"), "Switch to Spatial view", "Default readable Overview before post-gate navigation");
+  await page.getByTestId("overview-task-list").waitFor({ state: "visible" });
+  await waitFor(async () => await page.locator('[data-testid^="overview-project-card:"]').count() === 7, "default readable project cards before post-gate navigation");
+  await waitFor(async () => await page.locator('[data-testid^="overview-agent:"]').count() > 0, "default readable task rows before post-gate navigation");
+
+  const findTrigger = page.getByTestId("overview-find");
+  await findTrigger.click();
+  const finder = page.getByTestId("overview-finder");
+  await finder.waitFor({ state: "visible" });
+  await waitFor(() => page.evaluate(() => {
+    const active = document.activeElement;
+    const input = document.querySelector('[data-testid="overview-finder"]');
+    return !!active && !!input && (active === input || input.contains(active));
+  }), "Finder host Modal focuses its search input");
+  await page.keyboard.press("Escape");
+  await waitFor(async () => await page.getByTestId("overview-finder-content").count() === 0, "Finder host Modal closes on Escape");
+  await waitFor(() => page.evaluate(() => {
+    const active = document.activeElement;
+    return active?.id === "overview-find" || active?.getAttribute("data-testid") === "overview-find";
+  }), "Finder host Modal close restores focus to the Find trigger");
+  await page.screenshot({ path: path.join(output, "default-modal-focus.png") });
+
+  // Wide default Overview: task-row Enter opens the inspector, and Escape returns focus to that row.
+  const firstTask = page.locator('[data-testid^="overview-agent:"]').first();
+  const firstTaskId = await firstTask.getAttribute("id");
+  assert.ok(firstTaskId?.startsWith("overview-agent-"), "Default task row exposes its stable focus ID");
+  await firstTask.focus();
+  await page.keyboard.press("Enter");
+  await page.getByTestId("overview-inspector").waitFor({ state: "visible" });
+  await waitFor(() => page.evaluate(() => document.activeElement?.getAttribute("data-testid") === "overview-details-close"),
+    "Wide inspector Enter opens with Close focused");
+  await page.screenshot({ path: path.join(output, "default-wide-inspector-keyboard.png") });
+  await page.keyboard.press("Escape");
+  await page.getByTestId("overview-inspector").waitFor({ state: "hidden" });
+  await waitFor(() => page.evaluate(id => document.activeElement?.id === id, firstTaskId),
+    "Wide inspector Escape returns focus to the originating task row");
+
+  const namedAgent = agents[0];
+  assert.ok(namedAgent.workspaceId, "Default Overview chat target has a real workspace");
+  const namedAgentId = `${encodeURIComponent(approvalServerId)}:agent:${encodeURIComponent(namedAgent.id)}`;
+  await findTrigger.click();
+  await finder.waitFor({ state: "visible" });
+  await finder.fill("Acceptance agent 1.1");
+  const result = page.getByTestId(`overview-finder-result:${namedAgentId}`);
+  await result.waitFor({ state: "visible" });
+  const resultLabel = await result.getAttribute("aria-label");
+  await result.click();
+  await page.getByTestId("overview-inspector").waitFor({ state: "visible" });
+  const openChat = page.getByTestId("overview-open-chat");
+  await openChat.waitFor({ state: "visible" });
+  const openChatLabel = await openChat.getAttribute("aria-label");
+  assert.equal(openChatLabel, `Open chat on ${expectedHostLabel}`, "Actual default Overview Open chat names the correct host");
+  const requestsBefore = browserRequests.length;
+  await openChat.click();
+  await page.waitForURL(url => url.pathname.includes(`/h/${approvalServerId}/`)
+    && decodeURIComponent(url.pathname).includes(`/workspace/${namedAgent.workspaceId}`));
+  const openChatUrl = page.url();
+  assert.ok(!browserRequests.slice(requestsBefore).some(type => /(?:clear_attention|project\.grouping\.set\.request)/.test(type)),
+    "Default Overview Open chat does not clear attention or change grouping");
+  const evidence = {
+    resultLabel, openChatLabel, openChatUrl, correctHostTarget: true,
+    modal: { type: "finder-host", inputFocused: true, escapeClosed: true, focusRestored: true },
+    wideInspectorKeyboard: { rowId: firstTaskId, enterOpened: true, closeFocused: true, escapeReturnedToRow: true },
+    attentionAndGroupingPreserved: true,
+  };
+  fs.writeFileSync(path.join(output, "default-overview-navigation.json"), JSON.stringify(evidence, null, 2));
+  return evidence;
+}
+
 // Exercise the supported configuration and revision APIs against this run's
 // disposable daemon. Removing a plugin is deliberately avoided: the host's
 // remove operation also deletes its settings directory.
@@ -77,6 +160,9 @@ async function checkRollbackCoexistence({ client, page, state, payload, baseline
   const priorScreen = page.locator('[data-testid="overview-screen"]:visible');
   await waitFor(async () => await priorScreen.count() === 1, "one visible prior Overview surface");
   await priorScreen.getByTestId("overview-canvas-host").locator("canvas").waitFor({ state: "visible" });
+  // Detect the feature boundary rather than inferring it from a version string.
+  assert.equal(await priorScreen.getByTestId("overview-view-switch").count(), 0, "Prior plugin has no view switch and remains default Spatial");
+  assert.equal(await priorScreen.getByTestId("overview-operational").count(), 0, "Prior plugin has no readable Overview surface");
   assert.equal(await priorScreen.getByTestId("overview-visibility").count(), 0, "Prior plugin has no candidate visibility control");
   await page.screenshot({ path: path.join(output, "rollback-prior.png") });
   await select(payload);
@@ -87,12 +173,23 @@ async function checkRollbackCoexistence({ client, page, state, payload, baseline
   await page.getByRole("button", { name: "Overview", exact: true }).click();
   const candidateScreen = page.locator('[data-testid="overview-screen"]:visible');
   await waitFor(async () => await candidateScreen.count() === 1, "one visible candidate Overview surface");
-  await candidateScreen.getByTestId("overview-canvas-host").locator("canvas").waitFor({ state: "visible" });
+  const candidateSwitch = candidateScreen.getByTestId("overview-view-switch");
+  await candidateSwitch.waitFor({ state: "visible" });
+  assert.equal(await candidateSwitch.getAttribute("aria-label"), "Switch to Spatial view", "Candidate defaults to readable Overview");
+  await candidateScreen.getByTestId("overview-operational").waitFor({ state: "visible" });
+  assert.equal(await candidateScreen.getByTestId("overview-canvas-host").count(), 0, "Candidate default readable Overview does not mount the spatial canvas");
+  await waitFor(async () => await candidateScreen.locator('[data-testid^="overview-project-card:"]').count() >= 7,
+    "candidate default readable project cards after reselection");
+  await waitFor(async () => await candidateScreen.locator('[data-testid^="overview-agent:"]').count() > 0,
+    "candidate default readable task rows after reselection");
+  await page.screenshot({ path: path.join(output, "rollback-candidate-readable.png") });
+  await ensureSpatial(candidateScreen, "rollback candidate");
   assert.equal(await candidateScreen.getByTestId("overview-visibility").count(), 0, "Candidate does not expose the removed visibility control");
   await page.screenshot({ path: path.join(output, "rollback-candidate.png") });
   return { prior, appearance: savedAppearance.values,
     appearanceSha256: createHash("sha256").update(beforeAppearance).digest("hex"),
-    visibilitySha256: createHash("sha256").update(beforeVisibility).digest("hex") };
+    visibilitySha256: createHash("sha256").update(beforeVisibility).digest("hex"),
+    featureSwitch: { predecessor: false, candidate: true }, candidateDefaultReadable: true };
 }
 
 async function assistantMessageText(message) {
@@ -106,8 +203,7 @@ async function assistantMessageText(message) {
 async function checkArchiveRefit({ page, client, overviewUrl, workspaceId, agents, nativeCounts, output }) {
   await page.goto(overviewUrl);
   await page.getByTestId("overview-screen").waitFor({ state: "visible" });
-  for (let step = 0; step < 2 && await page.getByTestId("overview-back").count(); step++)
-    await page.getByTestId("overview-back").click();
+  await ensureSpatial(page, "archive refit");
   await page.getByTestId("overview-project-filter").click();
   await page.getByTestId("overview-project-filter-show-all").click();
   const representedNative = () => page.locator('[data-overview-kind]').evaluateAll(nodes =>
@@ -306,6 +402,7 @@ async function run() {
   const output = fs.mkdtempSync("/out/run-");
   const state = path.join(output, "state");
   fs.mkdirSync(state, { mode: 0o700 });
+  const appearanceFile = path.join(state, "plugin-settings", "overview", "appearance.json");
   // Simulate a document left by the rejected visibility feature. It must not
   // affect grouping, be loaded as a dependency, or be silently removed.
   const obsoleteVisibilityFile = path.join(state, "plugin-settings", "overview", "visibility.json");
@@ -350,6 +447,9 @@ async function run() {
   const browserRequests = [];
   const received = [];
   const liveRows = [];
+  let defaultOverview = null;
+  let defaultNavigation = null;
+  let inspectionSettingsBaseline = null;
   try {
     await waitFor(async () => {
       if (daemon.exitCode !== null) throw new Error(`Packaged daemon exited with ${daemon.exitCode}`);
@@ -477,7 +577,10 @@ async function run() {
     }
     await page.getByRole("button", { name: "Overview", exact: true }).click();
     await page.getByTestId("overview-screen").waitFor({ state: "visible" });
-    await page.getByTestId("overview-canvas-host").locator("canvas").waitFor({ state: "visible" });
+    await page.getByTestId("overview-operational").waitFor({ state: "visible" });
+    assert.equal(await page.getByTestId("overview-view-switch").getAttribute("aria-label"), "Switch to Spatial view", "Default Overview is the readable surface");
+    assert.equal(await page.getByTestId("overview-canvas-host").count(), 0, "Default Overview does not mount the spatial canvas before switching");
+    await ensureSpatial(page, "empty graph");
     assert.equal(await page.getByTestId("overview-visibility").count(), 0, "Removed visibility control is absent");
     for (const control of ["overview-host-filter", "overview-project-filter", "overview-motion", "overview-appearance", "overview-fullscreen"]) {
       assert.ok(await page.getByTestId(control).locator("svg").count() > 0, `${control} renders its public host icon`);
@@ -534,6 +637,9 @@ async function run() {
     // resetting them for the remaining fixture checks.
     await page.reload();
     await page.getByTestId("overview-screen").waitFor({state:"visible"});
+    await page.getByTestId("overview-operational").waitFor({ state: "visible" });
+    assert.equal(await page.getByTestId("overview-view-switch").getAttribute("aria-label"), "Switch to Spatial view", "Reload returns to default readable Overview");
+    await ensureSpatial(page, "appearance restore");
     await page.getByTestId("overview-appearance").click();
     await waitFor(async () => (await page.getByTestId("overview-theme-light").getAttribute("aria-checked")) === "true", "Quick theme restores after reload");
     await waitFor(async () => (await page.getByTestId("overview-background-static").getAttribute("aria-checked")) === "true", "Quick background restores after reload");
@@ -541,6 +647,14 @@ async function run() {
     await page.getByTestId("overview-theme-paseo").click();
     await page.getByTestId("overview-background-animated").click();
     await page.getByTestId("overview-appearance").click();
+    await waitFor(async () => {
+      const current = await client.invokePluginRpc("overview", "settings.appearance.read", {});
+      return current.status === "ready" && current.values.theme === "paseo" && current.values.background === "animated";
+    }, "explicit appearance reset persisted before inspection baseline");
+    inspectionSettingsBaseline = {
+      rpc: await client.invokePluginRpc("overview", "settings.appearance.read", {}),
+      bytes: fs.readFileSync(appearanceFile),
+    };
     console.log(`Packaged fixture ready at ${output}`);
     const requestsBeforeFixtures = browserRequests.length;
     const projectNames = ["Projects", "public", "private", "private-web", "private-infra", "private-dev", "public-dev"];
@@ -601,10 +715,113 @@ async function run() {
     // ACP capability probes also create short-lived sessions during fixture creation.
     await delay(2000);
     const baselineWakeups = operations().filter(op => ["newSession", "loadSession"].includes(op));
-    // A fresh open starts empty and receives real five-item pages plus a delayed native snapshot.
+    // A fresh open starts in the new readable Overview and receives real five-item pages.
+    // Exercise that default surface and its Finder/filter semantics before opting into Spatial.
     await page.reload();
     await page.getByTestId("overview-screen").waitFor({ state: "visible" });
-      await waitFor(async () => await page.locator('[data-overview-kind="project"]').count() === 7, "all project roots after cold reload");
+    await page.getByTestId("overview-operational").waitFor({ state: "visible" });
+    const defaultViewSwitch = page.getByTestId("overview-view-switch");
+    assert.equal(await defaultViewSwitch.getAttribute("aria-label"), "Switch to Spatial view", "Cold reload opens default readable Overview");
+    assert.equal(await page.getByTestId("overview-canvas-host").count(), 0, "Default Overview is readable before any Spatial switch");
+    const projectCardLocator = page.locator('[data-testid^="overview-project-card:"]');
+    const taskRowLocator = page.locator('[data-testid^="overview-agent:"]');
+    await waitFor(async () => await projectCardLocator.count() === 7, "seven readable project cards in default Overview");
+    await waitFor(async () => await taskRowLocator.count() > 0, "readable task rows in default Overview");
+    await page.getByTestId("overview-task-list").waitFor({ state: "visible" });
+    await waitFor(async () => (await page.getByTestId("overview-scope-counts").innerText()).includes(`${nativeFixtureCount} subagents`),
+      "default Overview receives the full native fixture inventory");
+    await waitFor(async () => {
+      const cards = await projectCardLocator.evaluateAll(items => items.map(item => item.innerText));
+      return cards.length === 7 && cards.every(text => !/Native roster (?:unknown|updating)/.test(text));
+    }, "default Overview roster coverage settles before task filter checks");
+    assert.ok(await page.getByText("Task list: All work", { exact: true }).isVisible(), "Default task list names its unfiltered state");
+
+    const projectTitleFontPx = await projectCardLocator.evaluateAll((cards, names) => cards.map(card => {
+      const leaves = [...card.querySelectorAll("*")].filter(element => element.children.length === 0 && (element.textContent || "").trim());
+      const title = leaves.find(element => names.includes((element.textContent || "").trim()));
+      return title ? parseFloat(getComputedStyle(title).fontSize) || 0 : 0;
+    }), projectNames);
+    assert.equal(projectTitleFontPx.length, 7);
+    assert.ok(projectTitleFontPx.every(size => size >= 14), `Project card main names remain 14px+: ${JSON.stringify(projectTitleFontPx)}`);
+    const taskTitleFontPx = await taskRowLocator.evaluateAll(rows => rows.map(row => {
+      const leaves = [...row.querySelectorAll("*")].filter(element => element.children.length === 0 && (element.textContent || "").trim());
+      const title = leaves.find(element => (element.textContent || "").trim().startsWith("Acceptance agent"))
+        ?? leaves.find(element => ["600", "700", "bold"].includes(getComputedStyle(element).fontWeight));
+      return title ? parseFloat(getComputedStyle(title).fontSize) || 0 : 0;
+    }));
+    assert.ok(taskTitleFontPx.length > 0 && taskTitleFontPx.every(size => size >= 14), `Task row main names remain 14px+: ${JSON.stringify(taskTitleFontPx)}`);
+
+    const initialTaskText = await taskRowLocator.first().innerText();
+    const hostLabelMatch = initialTaskText.match(/^Host:\s*(.+)$/m);
+    assert.ok(hostLabelMatch, "Default task rows show the owning host");
+    const localHostLabel = hostLabelMatch[1].trim();
+    const readProjectCards = () => projectCardLocator.evaluateAll(cards => cards.map(card => ({
+      testId: card.getAttribute("data-testid"), label: card.getAttribute("aria-label"), text: card.innerText,
+    })));
+    const projectCardsBeforeFilter = await readProjectCards();
+    const scopeCountsBeforeFilter = await page.getByTestId("overview-scope-counts").innerText();
+    const requestsBeforeDefaultInspection = browserRequests.length;
+
+    await page.getByTestId("overview-task-filter:errors").click();
+    await page.getByText("Task list: Errors", { exact: true }).waitFor({ state: "visible" });
+    assert.deepEqual(await readProjectCards(), projectCardsBeforeFilter, "Task filter leaves project cards and their context unchanged");
+    assert.equal(await page.getByTestId("overview-scope-counts").innerText(), scopeCountsBeforeFilter, "Task filter does not change source catalogue counts");
+    await page.getByTestId("overview-task-filter:all").click();
+    await page.getByText("Task list: All work", { exact: true }).waitFor({ state: "visible" });
+    assert.deepEqual(await readProjectCards(), projectCardsBeforeFilter, "Resetting task filter preserves project cards");
+    assert.equal(await page.getByTestId("overview-scope-counts").innerText(), scopeCountsBeforeFilter, "Resetting task filter preserves source catalogue counts");
+
+    const namedAgent = agents[0];
+    const namedAgentId = `${encodeURIComponent(approvalServerId)}:agent:${encodeURIComponent(namedAgent.id)}`;
+    await page.getByTestId("overview-find").click();
+    await page.getByTestId("overview-finder").waitFor({ state: "visible" });
+    await page.getByTestId("overview-finder").fill("Acceptance agent 1.1");
+    const finderResult = page.getByTestId(`overview-finder-result:${namedAgentId}`);
+    await finderResult.waitFor({ state: "visible" });
+    const finderResultLabel = await finderResult.getAttribute("aria-label");
+    assert.ok(finderResultLabel?.includes("Agent. Acceptance agent 1.1"), `Finder finds the named fixture agent: ${finderResultLabel}`);
+    assert.ok(finderResultLabel?.includes(localHostLabel), `Finder context names the owning host: ${finderResultLabel}`);
+    await finderResult.click();
+    await page.getByTestId("overview-inspector").waitFor({ state: "visible" });
+    await waitFor(async () => await page.getByTestId("overview-finder-content").count() === 0, "Choosing a finder result closes the finder");
+    const inspectorText = await page.getByTestId("overview-inspector").innerText();
+    assert.ok(inspectorText.includes("Acceptance agent 1.1"), "Finder reveals the original agent in the inspector");
+    const openChat = page.getByTestId("overview-open-chat");
+    const openChatLabel = await openChat.getAttribute("aria-label");
+    assert.equal(openChatLabel, `Open chat on ${localHostLabel}`, "Default Overview Open chat names the owning host");
+    assert.ok(await page.getByTestId("overview-fleet").isVisible(), "Finder navigation provides a fleet return target");
+    const defaultInspectionRequests = browserRequests.slice(requestsBeforeDefaultInspection);
+    assert.deepEqual(defaultInspectionRequests.filter(type => inspectionMutationPattern.test(type)), [],
+      "Default Overview inspection does not clear attention, mutate grouping or create/archive agents");
+    await page.getByTestId("overview-fleet").click();
+    await page.getByTestId("overview-inspector").waitFor({ state: "detached" });
+    await waitFor(async () => await projectCardLocator.count() === 7, "Fleet remains reachable after finder navigation");
+    assert.ok(inspectionSettingsBaseline, "Appearance inspection baseline was captured after explicit saves");
+    assert.deepEqual(await client.invokePluginRpc("overview", "settings.appearance.read", {}), inspectionSettingsBaseline.rpc,
+      "Default Overview inspection preserves appearance settings");
+    assert.deepEqual(fs.readFileSync(appearanceFile), inspectionSettingsBaseline.bytes,
+      "Default Overview inspection preserves appearance bytes");
+    assert.deepEqual(operations().filter(op => ["newSession", "loadSession"].includes(op)), baselineWakeups,
+      "Default Overview load, filter and Finder inspection cause no provider wakeups");
+    defaultOverview = {
+      projectCards: projectCardsBeforeFilter.length,
+      projectTitleFontPx,
+      taskRowsRendered: taskTitleFontPx.length,
+      taskTitleFontPx,
+      hostLabel: localHostLabel,
+      scopeCountsBeforeFilter,
+      taskFilter: { tested: "errors", projectCardsUnchanged: true, sourceCountsUnchanged: true },
+      finder: { query: "Acceptance agent 1.1", resultId: namedAgentId, label: finderResultLabel },
+      inspectorOpenChatLabel: openChatLabel,
+      reusedHostNavigationCapture: true,
+      attentionAndGroupingUnchanged: true,
+      settingsPreserved: true,
+    };
+    await defaultViewSwitch.click();
+    await page.getByTestId("overview-canvas-host").locator("canvas").waitFor({ state: "visible" });
+    assert.equal(await defaultViewSwitch.getAttribute("aria-label"), "Switch to readable Overview", "Header view switch enters Spatial for legacy checks");
+
+    await waitFor(async () => await page.locator('[data-overview-kind="project"]').count() === 7, "all project roots after cold reload");
     await waitFor(async () => await page.locator('[data-overview-kind="workspace"]').count() === 14, "all paginated workspaces");
     await waitFor(async () => await page.locator('[data-overview-kind="agent"]').count() === 18, "all paginated managed agents");
     await waitFor(async () => await page.locator('[data-overview-kind="provider-subagent"]').count() >= 3, "delayed native branch");
@@ -659,7 +876,7 @@ async function run() {
     const members = JSON.parse(await inactive.getAttribute("data-overview-members"));
     await inactive.click();
     await waitFor(async () => await page.getByTestId("overview-back").count() === 1 &&
-      await page.getByTestId("overview-back").getAttribute("aria-label") === "Back to project", "group activation focuses its workspace");
+      await page.getByTestId("overview-scope-title").count() === 1, "group activation focuses its workspace with a return point");
     const allExpanded = async () => {
       const visible = new Set(await page.locator('[data-overview-id]').evaluateAll(nodes => nodes.map(node => node.dataset.overviewId)));
       return members.every(id => visible.has(id));
@@ -670,10 +887,8 @@ async function run() {
     await page.locator(`[data-overview-collapse="${denseGroup.id}"]`).click();
     await waitFor(async () => await inactive.count() === 1, "group restored after direct expansion");
     await page.getByTestId("overview-back").click();
-    await waitFor(async () => await page.getByTestId("overview-back").count() === 1 &&
-      await page.getByTestId("overview-back").getAttribute("aria-label") === "All projects", "Back returns to the project scope");
-    await page.getByTestId("overview-back").click();
-    await waitFor(async () => await page.getByTestId("overview-back").count() === 0, "return to unscoped graph");
+    await waitFor(async () => await page.getByTestId("overview-back").count() === 0 &&
+      await page.getByTestId("overview-scope-title").count() === 0, "Back returns to the previous explicit fleet location");
     const projectRoot = page.locator('[data-overview-kind="project"][aria-label^="Projects,"]');
     await projectRoot.click();
     await delay(500);
@@ -899,6 +1114,8 @@ async function run() {
     await waitFor(() => page.evaluate(() => document.fullscreenElement === null), "Open chat leaves Overview fullscreen");
     await page.setViewportSize({width:1440,height:1000});
     await page.getByRole("button",{name:"Overview",exact:true}).click();
+    await page.getByTestId("overview-screen").waitFor({ state: "visible" });
+    await ensureSpatial(page, "explicit chat remount");
     await waitFor(async()=>await page.locator('[data-overview-kind="project"]').count()===7,"remount after explicit chat navigation");
     if (expectation.chatPreviewSettings === "required") {
       // Default preview: the preference must be absent at load. A >32k response must collapse
@@ -911,6 +1128,7 @@ async function run() {
       });
       await page.reload();
       await page.getByTestId("overview-screen").waitFor({state:"visible"});
+      await ensureSpatial(page, "default preview reload");
           await waitFor(async () => await page.locator('[data-overview-kind="agent"]').count() === 18, "Overview after default preview reset");
       assert.equal(await page.evaluate(() => {
         const raw = localStorage.getItem("@paseo:app-settings");
@@ -935,6 +1153,8 @@ async function run() {
       assert.equal((await assistantMessageText(defaultMessage)).split(phrase).length - 1, 1800, "Default preview expansion exposes every response repeat");
       assert.equal(await defaultMessage.getByText("Show less",{exact:true}).count(),0);
       await page.getByRole("button",{name:"Overview",exact:true}).click();
+      await page.getByTestId("overview-screen").waitFor({ state: "visible" });
+      await ensureSpatial(page, "default preview Overview return");
       await waitFor(async () => await page.locator('[data-overview-kind="project"]').count() === 7, "Overview return after default preview check");
 
       // Isolated browser preferences only. Overview never imports the chat hook.
@@ -951,6 +1171,7 @@ async function run() {
                 }
       };
       await previewSetting(false);
+      await ensureSpatial(page, "isolated chat setting reload");
       await waitFor(async () => await page.locator('[data-overview-kind="agent"]').count() === 18, "Overview after isolated chat setting change");
       await workspaceRoot.click();
       await delay(400);
@@ -1021,6 +1242,7 @@ async function run() {
     // assertions: opening a real chat may itself load its provider session.
     await page.goto(overviewUrl);
     await page.getByTestId("overview-screen").waitFor({ state: "visible" });
+    await ensureSpatial(page, "chat navigation capture");
     await waitFor(async () => await page.locator('[data-overview-kind="completed-group"]').count() > 0, "inactive group for real chat navigation");
     const chatGroup = page.locator('[data-overview-kind="completed-group"]').first();
     const chatMembers = JSON.parse(await chatGroup.getAttribute("data-overview-members"));
@@ -1039,15 +1261,24 @@ async function run() {
     await page.waitForURL(url => url.pathname.includes(`/h/${approvalServerId}/`) && decodeURIComponent(url.pathname).includes(`/workspace/${chatAgent.workspaceId}`));
     await page.goto(overviewUrl);
     await page.getByTestId("overview-screen").waitFor({ state: "visible" });
+    assert.ok(defaultOverview, "Default Overview evidence exists before post-gate navigation");
+    defaultNavigation = await checkDefaultReadableNavigation({
+      page, agents, approvalServerId, expectedHostLabel: defaultOverview.hostLabel, output, browserRequests,
+    });
     const archivedParentIds = new Set(denseParents.map(agent => agent.id));
     const nativeCounts = {
       before: nativeFixtureCount,
       after: [...nativeParents].reduce((sum, [id, count]) => sum + (archivedParentIds.has(id) ? 0 : count), 0),
     };
     const archiveRefit = await checkArchiveRefit({ page, client, overviewUrl, workspaceId: denseWorkspace.workspaceId, agents, nativeCounts, output });
-    const multipleHosts = await checkMultipleHosts({ page, cli, env, output, overviewUrl, directory: directories[0], freePort, waitFor, DaemonClient, WebSocket, runtimeVersion: status.version, expectedOfflineErrors, onRemoteShutdown, localClient: client, localAgent: agents[0], localProjectId: projectIds[0] });
+    const multipleHosts = await checkMultipleHosts({ page, cli, env, output, overviewUrl, directory: directories[0], freePort, waitFor, DaemonClient, WebSocket, runtimeVersion: status.version, expectedOfflineErrors, onRemoteShutdown, localClient: client, localAgent: agents[0], localProjectId: projectIds[0], ensureSpatial });
     fs.writeFileSync(path.join(output, "multi-host.json"), JSON.stringify(multipleHosts, null, 2));
     assert.ok(!browserRequests.includes("project.grouping.set.request"), "Only the fixture clients can change membership");
+    assert.ok(inspectionSettingsBaseline, "Appearance inspection baseline exists before rollback fixtures");
+    assert.deepEqual(await client.invokePluginRpc("overview", "settings.appearance.read", {}), inspectionSettingsBaseline.rpc,
+      "Inspection preserves host appearance settings before explicit rollback saves");
+    assert.deepEqual(fs.readFileSync(appearanceFile), inspectionSettingsBaseline.bytes,
+      "Inspection preserves appearance bytes before explicit rollback saves");
     const rollbackDirectory = process.env.OVERVIEW_TEST_ROLLBACK_PLUGIN_DIR;
     const rollbackCoexistence = rollbackDirectory
       ? await checkRollbackCoexistence({ client, page, state, payload, baseline: rollbackDirectory, waitFor, output })
@@ -1055,12 +1286,12 @@ async function run() {
     assert.deepEqual(fs.readFileSync(obsoleteVisibilityFile), obsoleteVisibilityBytes, "Legacy visibility document remains untouched after graph interactions");
     assert.deepEqual(pageErrors,[]);
     assert.deepEqual(consoleErrors,[]);
-    const result={ok:true,...identity,expectation,runtimeVersion:status.version,packagedGrid,multipleHosts,expectedOfflineErrors,projectCount:7,workspaceCount:14,managedCount:18,nativeFixtureCount,nativeRosterSource:"sanitised delayed transport fixture after real passive RPC",proxiedPages,binaryFrames,geometry,consoleErrors,pageErrors,overviewRequestTypes:[...new Set(overviewRequests)],checks:["two exact hosts without remote Overview installation", "host/project filters and correct-host chat", "project checkbox draft Apply/Cancel/Escape and selected-set framing", "explicit empty selection and Show all", "offline-host isolation without provider wakeups", "exact packaged daemon","compiled grid visible in both themes","compiled perspective room coverage","compiled grid pause","persisted quick theme and background modes","real plugin compiler","served browser UI","cold multi-project load","real five-item directory pagination","delayed native branch fixture","all projects including empty","project/workspace focus","selection/Escape","empty project live icon and rename without movement","dynamic project add/remove","zero provider wakeups","live activity","readable additive streaming","real element fullscreen and state preservation","fullscreen navigation exit","no Overview mutations","bounded floating details card", "synthetic visibility restore with delayed rosters", "explicit inactive groups", "36-member dense group expand/collapse/re-expand", "stable emoji roles", "unchanged graph dimensions on selection","explicit Open chat navigation","Overview remount after chat", ...(expectation.chatPreviewSettings === "required" ? ["default chat preview collapse and one-way expansion", "bounded Overview previews independent of chat preferences", "stock chat preview disable/enable and one-way expansion"] : [])]};
+    const result={ok:true,...identity,expectation,runtimeVersion:status.version,packagedGrid,defaultOverview,defaultNavigation,multipleHosts,expectedOfflineErrors,projectCount:7,workspaceCount:14,managedCount:18,nativeFixtureCount,nativeRosterSource:"sanitised delayed transport fixture after real passive RPC",proxiedPages,binaryFrames,geometry,consoleErrors,pageErrors,overviewRequestTypes:[...new Set(overviewRequests)],checks:["new default readable Overview project cards and task rows with 14px+ main names", "default Overview task filter changes rows without changing project context or source counts", "Finder discovers a named fixture agent with owning host and preserves attention/grouping", "default Overview inspection preserves shared appearance settings before explicit saves", "post-gate default readable Overview opens the correct host chat and host Modal Escape closes Finder with focus restored", "default wide inspector Enter/Escape closes back to the originating task row", "two exact hosts without remote Overview installation", "host/project filters and correct-host chat", "project checkbox draft Apply/Cancel/Escape and selected-set framing", "explicit empty selection and Show all", "offline-host isolation without provider wakeups", "exact packaged daemon","compiled grid visible in both themes","compiled perspective room coverage","compiled grid pause","persisted quick theme and background modes","real plugin compiler","served browser UI","cold multi-project load","real five-item directory pagination","delayed native branch fixture","all projects including empty","project/workspace focus","selection/Escape","empty project live icon and rename without movement","dynamic project add/remove","zero provider wakeups","live activity","readable additive streaming","real element fullscreen and state preservation","fullscreen navigation exit","no Overview mutations","bounded floating details card", "synthetic visibility restore with delayed rosters", "explicit inactive groups", "36-member dense group expand/collapse/re-expand", "stable emoji roles", "unchanged graph dimensions on selection","explicit Open chat navigation","Overview remount after chat", ...(expectation.chatPreviewSettings === "required" ? ["default chat preview collapse and one-way expansion", "bounded Overview previews independent of chat preferences", "stock chat preview disable/enable and one-way expansion"] : [])]};
     if (expectation.clientApproval === "required") result.checks.push("Overview client evaluation blocked until exact-host scoped UI approval");
     result.structuredCommunication = structuredCommunication;
     result.archiveRefit = archiveRefit;
     result.rollbackCoexistence = rollbackCoexistence;
-    if (rollbackCoexistence) result.checks.push("prior plugin selection and candidate restoration preserve appearance and the ignored legacy document");
+    if (rollbackCoexistence) result.checks.push("prior plugin selection and candidate restoration preserve appearance and the ignored legacy document", "rollback predecessor detected by absent view switch as default Spatial and candidate verified as default readable Overview before explicit Spatial legacy checks");
     result.checks.push("structured communication retained after pulse expiry", "authoritative archive refits without refresh and preserves selection", "workspace Undo restores the graph");
     fs.writeFileSync(path.join(output, "results.json"), JSON.stringify(result, null, 2));
     console.log(JSON.stringify({ ok: true, output, runtimeVersion: status.version, origin: identity.origin }));

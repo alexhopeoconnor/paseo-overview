@@ -29,7 +29,33 @@ export type OverviewScope = null | {
 
 export type GroupPreferences = ReadonlyMap<string, "expanded" | "collapsed">;
 
+export type ViewMode = "overview" | "spatial";
+export type TaskFilter = "all" | "errors" | "needs-input" | "working" | "waiting" | "unread";
+export type OverviewPane = "tasks" | "context";
+export interface ViewLocation {
+  mode: ViewMode;
+  pane: OverviewPane;
+  scope: OverviewScope;
+  selectedId: string | null;
+  hostFilter: string | null;
+  projectFilter: ProjectFilter;
+  taskFilter: TaskFilter;
+  finderQuery: string;
+}
+export interface ReturnPoint {
+  location: ViewLocation;
+  focusKey: string | null;
+  listAnchor?: { entityId: string; offsetPx: number };
+}
+
 export interface OverviewPresentation {
+  mode: ViewMode;
+  pane: OverviewPane;
+  taskFilter: TaskFilter;
+  finderQuery: string;
+  history: readonly ReturnPoint[];
+  /** A consumed-on-mount request; never an observation or shared setting. */
+  restore?: Omit<ReturnPoint, "location">;
   scope: OverviewScope;
   selectedId: string | null;
   groups: GroupPreferences;
@@ -44,6 +70,14 @@ export interface OverviewPresentation {
 }
 
 export type PresentationAction =
+  | { type: "set-mode"; mode: ViewMode; focusKey?: string | null; listAnchor?: ReturnPoint["listAnchor"] }
+  | { type: "set-pane"; pane: OverviewPane }
+  | { type: "set-task-filter"; filter: TaskFilter }
+  | { type: "set-finder-query"; query: string }
+  | { type: "navigate"; scope: OverviewScope; selectedId?: string | null; mode?: ViewMode; focusKey?: string | null; listAnchor?: ReturnPoint["listAnchor"] }
+  | { type: "back" }
+  | { type: "restored" }
+  | { type: "restore"; focusKey: string | null; listAnchor?: ReturnPoint["listAnchor"] }
   | { type: "focus"; scope: OverviewScope }
   | { type: "select"; id: string | null }
   | { type: "expand-group"; id: string }

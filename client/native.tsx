@@ -2,7 +2,7 @@ import { logicalScopeRemoved, logicalProjects, logicalProjectScope } from "./log
 import { AccessibilityInfo, AppState, Pressable, ScrollView, Text, View } from "react-native";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { OverviewModel } from "../shared/model";
-import type { OverviewPresentation, PresentationAction } from "../shared/presentation";
+import type { OverviewPresentation, OverviewScope, PresentationAction } from "../shared/presentation";
 import type { OverviewTheme } from "../shared/renderer";
 import { buildOwnershipIndex } from "./normalize";
 import { hostForDisplayId, isHostAuthoritative } from "../shared/hosts";
@@ -38,6 +38,8 @@ interface NativeOverviewProps {
   theme: OverviewTheme;
   presentation: OverviewPresentation;
   onAction(action: PresentationAction): void;
+  /** User navigation belongs to screen history; automatic reconciliation does not. */
+  onNavigate?(scope: OverviewScope): void;
   visible?: boolean;
   /** Replaces the ordinary empty text when a project selection is empty. */
   emptyMessage?: string;
@@ -45,7 +47,7 @@ interface NativeOverviewProps {
 }
 
 /** The screen owns navigation; native owns only its viewport and app visibility. */
-export function NativeOverview({ model, theme, presentation, onAction, visible = true, emptyMessage, onShowAll }: NativeOverviewProps) {
+export function NativeOverview({ model, theme, presentation, onAction, onNavigate, visible = true, emptyMessage, onShowAll }: NativeOverviewProps) {
   const [width, setWidth] = useState(360);
   const [height, setHeight] = useState(0);
   const [active, setActive] = useState(AppState.currentState == null || AppState.currentState === "active");
@@ -163,13 +165,14 @@ export function NativeOverview({ model, theme, presentation, onAction, visible =
   }, [layout, width, height]);
 
   const activate = (node: NativeGraphNode) => {
-    if (node.kind === "logical-project") onAction({ type: "focus", scope: logicalProjectScope(logicalProjects(model).find(group => group.id === node.id)!) });
-    else if (node.kind === "project") onAction({ type: "focus", scope: { kind: "project", id: node.id } });
-    else if (node.kind === "unassigned") onAction({ type: "focus", scope: { kind: "unassigned", id: node.id } });
-    else if (node.kind === "workspace") onAction({ type: "focus", scope: { kind: "workspace", id: node.id } });
+    const focus = (scope: OverviewScope) => onNavigate ? onNavigate(scope) : onAction({ type: "focus", scope });
+    if (node.kind === "logical-project") focus(logicalProjectScope(logicalProjects(model).find(group => group.id === node.id)!));
+    else if (node.kind === "project") focus({ kind: "project", id: node.id });
+    else if (node.kind === "unassigned") focus({ kind: "unassigned", id: node.id });
+    else if (node.kind === "workspace") focus({ kind: "workspace", id: node.id });
     else if (node.kind === "completed-group") {
       const scope = containingScope(node, model);
-      if (scope.kind !== presentation.scope?.kind || scope.id !== presentation.scope?.id) onAction({ type: "focus", scope });
+      if (scope.kind !== presentation.scope?.kind || scope.id !== presentation.scope?.id) focus(scope);
       pendingGroupFocus.current = node.parentId ?? null;
       onAction({ type: "expand-group", id: node.id });
     }

@@ -6,13 +6,13 @@ import { Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } fr
 import type { OverviewHostState, OverviewHostSummary, OverviewModel } from "../shared/model";
 import {
   canonicalProjectFilter, sameProjectFilter, unassignedScopeId,
-  type OverviewPresentation, type OverviewScope,
+  type OverviewPresentation, type OverviewScope, type ViewMode,
 } from "../shared/presentation";
 import type { ProjectView } from "../shared/project-view";
 import type { OverviewTheme } from "../shared/renderer";
 import type { OverviewAppearance } from "../shared/settings";
 import { unreadFinished, hasError, needsInput } from "./status";
-import { scopedNodes } from "./presentation";
+import { parentScope, scopedNodes } from "./presentation";
 import { buildOwnershipIndex } from "./normalize";
 import { logicalProjectGroups, projectView, unassignedProjectHost } from "./project-filter";
 
@@ -31,6 +31,9 @@ export interface OverviewHeaderProps {
   onProject(scope: OverviewScope): void;
   onBack(): void;
   onMotion(): void;
+  onMode?(mode: ViewMode): void;
+  onFind?(): void;
+  onFleet?(): void;
   fullscreen?: { active: boolean; toggle(): void };
   /** Optional so existing fixture consumers keep their header without quick appearance. */
   appearance?: OverviewAppearance;
@@ -79,7 +82,7 @@ const editableTarget = (value: unknown): boolean => {
     || node.tagName === "SELECT" || !!node.closest?.("[contenteditable='true']"));
 };
 const menuItems = (menu: WebNode | null): WebNode[] => {
-  const found = menu?.querySelectorAll?.('[role="menuitem"],[role="menuitemradio"],[role="radio"],[role="checkbox"]');
+  const found = menu?.querySelectorAll?.('[role="menuitem"],[role="menuitemradio"],[role="radio"],[role="checkbox"],[role="button"]');
   const items: WebNode[] = [];
   if (found) for (let index = 0; index < found.length; index++) items.push(found[index]!);
   return items;
@@ -103,13 +106,13 @@ const ToolbarButton = forwardRef<View, ToolbarButtonProps>(function ToolbarButto
 }, ref) {
   const [hover, setHover] = useState(false), [focused, setFocused] = useState(false), [pressed, setPressed] = useState(false);
   const emphasis = theme.selection ?? "#6264dc";
-  return <Pressable ref={ref} testID={testID} tabIndex={0} accessibilityRole="button" accessibilityLabel={label}
+  return <Pressable ref={ref} nativeID={testID} testID={testID} tabIndex={0} accessibilityRole="button" accessibilityLabel={label}
     accessibilityState={{ disabled, selected: active }} disabled={disabled} onPress={onPress}
     onPressIn={() => setPressed(true)} onPressOut={() => setPressed(false)}
     onHoverIn={() => setHover(true)} onHoverOut={() => setHover(false)}
     onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
     style={[styles.toolbarControl, {
-      minHeight: compact ? 44 : 36, minWidth: compact ? 44 : undefined, maxWidth,
+      minHeight: 44, minWidth: 44, maxWidth,
       backgroundColor: pressed ? theme.background : hover ? theme.surface : "transparent",
       borderColor: focused ? emphasis : active ? theme.border : "transparent",
       opacity: disabled ? 0.5 : 1,
@@ -125,7 +128,7 @@ interface MenuChoiceProps {
   selected?: boolean; checked?: boolean | "mixed"; role?: "menuitem" | "radio" | "checkbox"; onPress(): void;
 }
 function MenuChoice({ theme, compact, testID, label, detail, selected, checked, role = "menuitem", onPress }: MenuChoiceProps) {
-  const [hover, setHover] = useState(false), [pressed, setPressed] = useState(false);
+  const [hover, setHover] = useState(false), [pressed, setPressed] = useState(false), [focused, setFocused] = useState(false);
   const emphasis = theme.selection ?? "#6264dc";
   const checkedRole = role === "radio" || role === "checkbox";
   return <Pressable testID={testID} tabIndex={0} accessibilityRole={role} accessibilityLabel={detail ? `${label}. ${detail}` : label}
@@ -133,13 +136,14 @@ function MenuChoice({ theme, compact, testID, label, detail, selected, checked, 
     aria-checked={checkedRole ? checked ?? false : undefined} onPress={onPress}
     onPressIn={() => setPressed(true)} onPressOut={() => setPressed(false)}
     onHoverIn={() => setHover(true)} onHoverOut={() => setHover(false)}
+    onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
     style={[styles.menuChoice, {
-      minHeight: compact ? 44 : role === "checkbox" ? 44 : 36,
+      minHeight: 44, borderWidth: 1, borderColor: focused ? emphasis : "transparent",
       backgroundColor: pressed || hover ? theme.background : "transparent",
     }]}>
     <View style={styles.menuChoiceText}>
       <Text numberOfLines={1} ellipsizeMode="tail" style={{ color: theme.foreground, fontSize: 13 }}>{label}</Text>
-      {detail ? <Text numberOfLines={1} ellipsizeMode="tail" style={{ color: theme.muted, fontSize: 11 }}>{detail}</Text> : null}
+      {detail ? <Text numberOfLines={1} ellipsizeMode="tail" style={{ color: theme.muted, fontSize: 12 }}>{detail}</Text> : null}
     </View>
     {selected || checked ? <Icon name={checked === "mixed" ? "Minus" : "Check"} size={16} color={emphasis} /> : null}
   </Pressable>;
@@ -147,6 +151,7 @@ function MenuChoice({ theme, compact, testID, label, detail, selected, checked, 
 
 export function OverviewHeader({
   model, view: suppliedView, presentation, hostChoices, theme, compact, onHostFilter, onProjectFilter, onProject, onBack, onMotion, fullscreen,
+  onMode, onFind, onFleet,
   appearance, appearanceDisabled, appearanceError, onAppearanceTheme, onAppearanceBackground, onOpenAppearanceSettings, onReloadAppearance,
 }: OverviewHeaderProps) {
   const [openMenu, setOpenMenu] = useState<OpenMenu>(null);
@@ -343,6 +348,7 @@ export function OverviewHeader({
     };
     const key = (event: WebEvent) => {
       const name = event.key;
+      if (name === "Tab") { setOpenMenu(null); return; }
       if (name === "Escape") {
         event.preventDefault?.(); event.stopPropagation?.();
         setOpenMenu(null); trigger?.focus?.();
@@ -489,7 +495,7 @@ export function OverviewHeader({
 
   return <View testID="overview-header" style={[styles.header, { borderBottomColor: theme.border, paddingHorizontal: compact ? 10 : 16 }]}>
     <View style={[styles.toolbar, compact ? styles.compactToolbar : null, { minHeight: compact ? 44 : 40 }]}>
-      {scope ? <ToolbarButton theme={theme} compact={compact} testID="overview-back" label={scope.kind === "workspace" ? "Back to project" : "All projects"} icon="ChevronLeft" onPress={onBack} /> : null}
+      {scope || presentation.history?.length ? <ToolbarButton theme={theme} compact={compact} testID="overview-back" label="Back" icon="ChevronLeft" onPress={onBack} /> : null}
       <View style={styles.dropdownAnchor}>
         <ToolbarButton ref={hostTrigger} theme={theme} compact={compact} testID="overview-host-filter" label={`Host: ${hostTriggerLabel}${hostIssues.length ? `. ${hostIssues.map(issue => `${issue.label} ${issue.status}`).join(", ")}` : ""}`}
           icon="Server" text={hostTriggerLabel} trailingIcon="ChevronDown" maxWidth={compact ? 96 : 220}
@@ -510,8 +516,8 @@ export function OverviewHeader({
       </View> : null}
       {compact ? null : <View style={styles.spacer} />}
       <View style={[styles.toolbarActions, compact ? styles.compactActions : null]}>
-        <ToolbarButton theme={theme} compact={compact} testID="overview-motion" label={motion ? "Pause animation" : "Resume animation"}
-          icon={motion ? "Pause" : "Play"} text={compact ? undefined : motion ? "Pause" : "Resume"} active={!motion} onPress={onMotion} />
+        {presentation.mode === "spatial" || !onMode ? <ToolbarButton theme={theme} compact={compact} testID="overview-motion" label={motion ? "Pause animation" : "Resume animation"}
+          icon={motion ? "Pause" : "Play"} text={compact ? undefined : motion ? "Pause" : "Resume"} active={!motion} onPress={onMotion} /> : null}
         {appearance ? <View style={styles.dropdownAnchor}>
           <ToolbarButton ref={appearanceTrigger} theme={theme} compact={compact} testID="overview-appearance" label="Quick appearance"
             icon="Palette" text={compact ? undefined : "Appearance"} active={openMenu === "appearance"}
@@ -519,17 +525,26 @@ export function OverviewHeader({
           {!compact && openMenu === "appearance" ? <View ref={menu} style={styles.appearanceAnchor}>{appearancePanel}</View> : null}
         </View> : null}
         {fullscreen ? <ToolbarButton theme={theme} compact={compact} testID="overview-fullscreen"
-          label={fullscreen.active ? "Exit fullscreen" : "Fullscreen graph"} icon={fullscreen.active ? "Minimize" : "Maximize"}
+          label={fullscreen.active ? "Exit fullscreen" : presentation.mode === "spatial" || !onMode ? "Fullscreen graph" : "Fullscreen Overview"} icon={fullscreen.active ? "Minimize" : "Maximize"}
           text={compact ? undefined : fullscreen.active ? "Exit" : "Fullscreen"} active={fullscreen.active} onPress={fullscreen.toggle} /> : null}
       </View>
     </View>
+    {onMode ? <View style={[styles.metaRow, { gap: 8 }]}>
+      <ToolbarButton theme={theme} compact={compact} testID="overview-view-switch" label={presentation.mode === "spatial" ? "Switch to readable Overview" : "Switch to Spatial view"}
+        icon="LayoutGrid" text={presentation.mode === "spatial" ? "Overview" : "Spatial"} onPress={() => onMode(presentation.mode === "spatial" ? "overview" : "spatial")} />
+      {onFind ? <ToolbarButton theme={theme} compact={compact} testID="overview-find" label="Find projects, workspaces and agents" icon="Search" text="Find" onPress={onFind} /> : null}
+      {scope && onFleet ? <ToolbarButton theme={theme} compact={compact} testID="overview-fleet" label="Fleet" icon="Home" text="Fleet" onPress={onFleet} /> : null}
+      {scope?.kind === "workspace" ? <ToolbarButton theme={theme} compact={compact} testID="overview-project-ancestor" label={`Project: ${workspaceGroup?.name ?? project?.name ?? "Unassigned"}`}
+        icon="Folder" text={workspaceGroup?.name ?? project?.name ?? "Unassigned"} maxWidth={220} onPress={() => onProject(parentScope(scope, model))} /> : null}
+      <Text style={{ color: theme.muted, fontSize: 12 }}>{presentation.mode === "spatial" ? "Spatial view" : "Overview · readable work"}</Text>
+    </View> : null}
     {logicalScope ? <ScrollView testID="overview-group-coverage" style={{ flexGrow: 0, maxHeight: 76 }}>
       <Text style={[styles.counts, { color: theme.muted }]}>{compact ? memberDetails(view.model, logicalScope) : memberDetails(view.model, logicalScope).replaceAll("\n", "   •   ")}</Text>
     </ScrollView> : null}
     <View testID="overview-status" style={styles.metaRow}>
       <Text testID="overview-scope-counts" style={[styles.counts, { color: theme.muted }]}>{counts}</Text>
       <Text style={[styles.status, { color: working ? theme.working : theme.muted }]}>● {working} working</Text>
-      {waiting ? <Text style={[styles.status, { color: theme.waiting }]}>◆ {waiting} waiting</Text> : null}
+      {waiting ? <Text style={[styles.status, { color: theme.waiting }]}>◆ {waiting} needs input</Text> : null}
       {errors ? <Text style={[styles.status, { color: theme.error }]}>! {errors} error{errors === 1 ? "" : "s"}</Text> : null}
       {unread ? <Text style={[styles.status, { color: theme.accent }]}>○ {unread} unread</Text> : null}
       {nodeStale ? <Text style={[styles.status, { color: theme.muted }]}>Some status unavailable · last known state</Text>
@@ -557,7 +572,7 @@ export function OverviewHeader({
 
 const styles = StyleSheet.create({
   header: { paddingTop: 4, paddingBottom: 5, gap: 3, borderBottomWidth: 1, zIndex: 30 },
-  toolbar: { flexDirection: "row", alignItems: "center", columnGap: 6 },
+  toolbar: { flexDirection: "row", alignItems: "center", columnGap: 6, zIndex: 2 },
   // Compact context and actions wrap as whole rows; the action cluster stays
   // together so every 44px control remains reachable at phone widths.
   compactToolbar: { flexWrap: "wrap", rowGap: 3 },
@@ -565,16 +580,16 @@ const styles = StyleSheet.create({
   compactActions: { flexShrink: 0, marginLeft: "auto" },
   toolbarControl: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6,
     paddingHorizontal: 8, borderRadius: 9, borderWidth: 1, flexShrink: 1 },
-  toolbarText: { fontSize: 12, fontWeight: "600", flexShrink: 1, minWidth: 0 },
+  toolbarText: { fontSize: 14, fontWeight: "600", flexShrink: 1, minWidth: 0 },
   controlPressed: { transform: [{ scale: 0.97 }] },
   dropdownAnchor: { position: "relative" },
   scopeBreadcrumb: { flexShrink: 1, minWidth: 0, maxWidth: 220, paddingHorizontal: 2 },
   compactBreadcrumb: { maxWidth: 96 },
   spacer: { flex: 1, minWidth: 4 },
   metaRow: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", columnGap: 10, rowGap: 1, paddingHorizontal: 2 },
-  breadcrumb: { fontSize: 11, lineHeight: 15, flexShrink: 1, maxWidth: "100%" },
-  counts: { fontSize: 11, lineHeight: 15 },
-  status: { fontSize: 11, lineHeight: 15 },
+  breadcrumb: { fontSize: 12, lineHeight: 17, flexShrink: 1, maxWidth: "100%" },
+  counts: { fontSize: 12, lineHeight: 17 },
+  status: { fontSize: 12, lineHeight: 17 },
   unavailable: { minHeight: 28, justifyContent: "center" },
   touchTarget: { minHeight: 44, minWidth: 44, alignItems: "center" },
   menuPanel: { position: "absolute", top: 40, left: 0, width: 264, maxWidth: 320, borderWidth: 1, borderRadius: 12,

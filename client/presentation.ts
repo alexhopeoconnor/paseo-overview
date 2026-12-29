@@ -2,7 +2,7 @@ import { visibleScope, logicalProjects, logicalScopeRemoved, logicalProjectScope
 import type { OverviewModel } from "../shared/model";
 import {
   canonicalProjectFilter, sameProjectFilter, unassignedScopeId,
-  type OverviewPresentation, type OverviewScope, type PresentationAction, type ProjectFilter,
+  type OverviewPresentation, type OverviewScope, type PresentationAction, type ProjectFilter, type ViewLocation,
 } from "../shared/presentation";
 import { hostForDisplayId, hostState, isHostAuthoritative } from "../shared/hosts";
 import { buildOwnershipIndex } from "./normalize";
@@ -10,9 +10,16 @@ import { buildOwnershipIndex } from "./normalize";
 const sessions = new Map<string, OverviewPresentation>();
 const MAX_HOSTS = 8;
 const MAX_GROUP_PREFERENCES = 512;
+const MAX_HISTORY = 20;
 
 export function initialPresentation(): OverviewPresentation {
-  return { scope: null, selectedId: null, groups: new Map(), motion: true, hostFilter: null, projectFilter: null };
+  return { mode: "overview", pane: "tasks", taskFilter: "all", finderQuery: "", history: [],
+    scope: null, selectedId: null, groups: new Map(), motion: true, hostFilter: null, projectFilter: null };
+}
+
+function location(state: OverviewPresentation): ViewLocation {
+  const { mode, pane, scope, selectedId, hostFilter, projectFilter, taskFilter, finderQuery } = state;
+  return { mode, pane, scope, selectedId, hostFilter, projectFilter, taskFilter, finderQuery };
 }
 
 /** The graph a real node belongs to; group clicks reveal that graph before expanding. */
@@ -29,6 +36,31 @@ export function containingScope(node: { hostId?: string; workspaceId?: string | 
 }
 
 export function reducePresentation(state: OverviewPresentation, action: PresentationAction): OverviewPresentation {
+  if (action.type === "set-pane") return state.pane === action.pane ? state : { ...state, pane: action.pane };
+  if (action.type === "set-task-filter") return state.taskFilter === action.filter ? state : { ...state, taskFilter: action.filter };
+  if (action.type === "set-finder-query") return state.finderQuery === action.query ? state : { ...state, finderQuery: action.query };
+  if (action.type === "restored") return state.restore ? { ...state, restore: undefined } : state;
+  if (action.type === "restore") return { ...state, restore: { focusKey: action.focusKey, listAnchor: action.listAnchor } };
+  if (action.type === "back") {
+    const point = state.history.at(-1);
+    return point ? { ...state, ...point.location, history: state.history.slice(0, -1),
+      restore: { focusKey: point.focusKey, listAnchor: point.listAnchor } } : state;
+  }
+  if (action.type === "set-mode") {
+    if (state.mode === action.mode) return state;
+    return { ...state, mode: action.mode, restore: undefined,
+      history: [...state.history, { location: location(state), focusKey: action.focusKey ?? "overview-view-switch",
+        listAnchor: action.listAnchor }].slice(-MAX_HISTORY) };
+  }
+  if (action.type === "navigate") {
+    const mode = action.mode ?? state.mode;
+    const selectedId = action.selectedId ?? null;
+    if (mode === state.mode && state.scope?.kind === action.scope?.kind && state.scope?.id === action.scope?.id && selectedId === state.selectedId) return state;
+    const pane = selectedId || !action.scope || action.scope.kind === "workspace" ? "tasks" : "context";
+    return { ...state, mode, pane, scope: action.scope, selectedId, restore: undefined,
+      history: [...state.history, { location: location(state), focusKey: action.focusKey ?? null,
+        listAnchor: action.listAnchor }].slice(-MAX_HISTORY) };
+  }
   if (action.type === "focus") {
     if (state.scope?.id === action.scope?.id && state.scope?.kind === action.scope?.kind && !state.selectedId) return state;
     return { ...state, scope: action.scope, selectedId: null };
@@ -41,7 +73,7 @@ export function reducePresentation(state: OverviewPresentation, action: Presenta
     // A changed selection is an overview of that set. The screen reconciles the
     // retained agent against catalogue ownership before rendering it again.
     return {
-      ...state, projectFilter, scope: null,
+      ...state, projectFilter, scope: null, history: [], restore: undefined,
       selectedId: projectFilter?.length === 0 ? null : state.selectedId,
     };
   }
@@ -51,7 +83,7 @@ export function reducePresentation(state: OverviewPresentation, action: Presenta
     // The renderer refits on the input's refit flag. Clear scope here as well
     // so a later focus effect cannot restore the preceding host's graph.
     return {
-      ...state, hostFilter: action.hostId, projectFilter: null, scope: null,
+      ...state, hostFilter: action.hostId, projectFilter: null, scope: null, history: [], restore: undefined,
       selectedId: included(state.selectedId) ? state.selectedId : null,
     };
   }
@@ -67,7 +99,8 @@ export function reducePresentation(state: OverviewPresentation, action: Presenta
 export function recallPresentation(hostId: string): OverviewPresentation {
   const saved = sessions.get(hostId);
   return saved
-    ? { ...saved, projectFilter: saved.projectFilter ?? null, groups: new Map(saved.groups) }
+    ? { ...initialPresentation(), ...saved, projectFilter: saved.projectFilter ?? null,
+      history: saved.history?.slice(-MAX_HISTORY) ?? [], groups: new Map(saved.groups) }
     : initialPresentation();
 }
 

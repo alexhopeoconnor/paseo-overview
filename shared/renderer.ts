@@ -9,6 +9,8 @@ export interface OverviewRenderInput {
   view: ProjectView;
   /** Explicit filter/host changes fit the visible set once. */
   refit: boolean;
+  /** Optional drawn subset. Never used as catalogue authority or a project filter. */
+  scene?: OverviewModel;
 }
 
 export type OverviewFocus = OverviewScope;
@@ -53,6 +55,8 @@ export interface OverviewMountOptions {
   onError?(message: string): void;
   onGroupChange?(id: string, expanded: boolean): void;
   onSelectionAnchor?(anchor: OverviewAnchor | null): void;
+  /** Screen-owned navigation, distinct from clearing a camera focus. */
+  onBack?(): void;
 }
 
 export interface OverviewRenderer {
@@ -62,7 +66,7 @@ export interface OverviewRenderer {
   setFocus(target: OverviewFocus): void;
   setSelection(nodeId: string | null): void;
   setGroups(groups: GroupPreferences): void;
-  focusNode(id: string): void;
+  focusNode(id: string): boolean;
   setMotion(enabled: boolean): void;
   setVisible(visible: boolean): void;
   dispose(): void;

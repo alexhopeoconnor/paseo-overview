@@ -5,7 +5,7 @@ const { spawn } = require("node:child_process");
 const { setTimeout: delay } = require("node:timers/promises");
 
 /** Exercise borrowed host APIs with the plugin installed only on the first host. */
-async function checkMultipleHosts({ page, cli, env, output, overviewUrl, directory, freePort, waitFor, DaemonClient, WebSocket, runtimeVersion, expectedOfflineErrors, onRemoteShutdown, localClient, localAgent, localProjectId }) {
+async function checkMultipleHosts({ page, cli, env, output, overviewUrl, directory, freePort, waitFor, DaemonClient, WebSocket, runtimeVersion, expectedOfflineErrors, onRemoteShutdown, localClient, localAgent, localProjectId, ensureSpatial }) {
   const home = path.join(output, "remote-state");
   fs.mkdirSync(home, { mode: 0o700 });
   const listen = `127.0.0.1:${await freePort()}`;
@@ -72,6 +72,7 @@ async function checkMultipleHosts({ page, cli, env, output, overviewUrl, directo
     }, { serverId, listen });
     await page.reload();
     await page.getByTestId("overview-screen").waitFor({ state: "visible" });
+    await ensureSpatial(page, "multi-host cold load");
     await waitFor(async () => await page.locator('[data-overview-kind="project"]').count() === 8, "two actual host directories in Overview");
     const displayId = `${encodeURIComponent(serverId)}:project:${encodeURIComponent(project.projectId)}`;
     const remoteAgentId = `${encodeURIComponent(serverId)}:agent:${encodeURIComponent(agent.id)}`;
@@ -113,11 +114,12 @@ async function checkMultipleHosts({ page, cli, env, output, overviewUrl, directo
       await page.screenshot({ path: path.join(output, "live-grouped.png") });
       await remoteWorkspace.press("Enter");
       const back = page.getByTestId("overview-back");
-      await waitFor(async () => await back.getAttribute("aria-label") === "Back to project", "workspace focus");
+      await waitFor(async () => await back.count() === 1 &&
+        (await page.getByTestId("overview-scope-title").innerText()).includes("Remote acceptance workspace"), "workspace focus creates a return point");
       await back.click();
       await page.getByTestId("overview-group-coverage").waitFor({ state: "visible" });
       await back.click();
-      await back.waitFor({ state: "detached" });
+      await waitFor(async () => await page.getByTestId("overview-scope-title").count() === 0, "Back returns to the unscoped graph");
       await change(localClient, localProjectId, false);
       await waitFor(async () => (await root.getAttribute("aria-label"))?.includes("1 host"), "live unlink retains remote singleton");
     }
@@ -162,6 +164,8 @@ async function checkMultipleHosts({ page, cli, env, output, overviewUrl, directo
     await page.getByTestId("overview-open-chat").click();
     await page.waitForURL(url => url.pathname.includes(`/h/${serverId}/`) && decodeURIComponent(url.pathname).includes(`/workspace/${workspace.workspaceId ?? workspace.workspace?.id}`));
     await page.goto(overviewUrl);
+    await page.getByTestId("overview-screen").waitFor({ state: "visible" });
+    await ensureSpatial(page, "multi-host return");
     await page.getByTestId("overview-host-filter").click();
     await page.getByTestId("overview-host-option-all").click();
     await waitFor(async () => await page.locator('[data-overview-kind="project"]').count() === (grouped ? 7 : 8), "All hosts restored");
@@ -176,7 +180,7 @@ async function checkMultipleHosts({ page, cli, env, output, overviewUrl, directo
     await waitFor(async () => (await page.getByTestId("overview-host-filter").getAttribute("aria-label"))?.includes("offline") || (await page.locator("body").innerText()).toLowerCase().includes("offline"), "remote offline indicator");
     assert.equal(await page.locator('[data-overview-kind="project"]').count(), 8, "Disconnected host retains its known graph");
     await page.screenshot({ path: path.join(output, "two-hosts-offline.png") });
-    return { ok: true, liveGrouping: grouped, duplicateProjectIds: localProjectId === project.projectId, pluginInstalledOnRemote: false, projectCount: 8, remoteChatHost: serverId, passiveRemoteObservation: true, hostFilterRefit: true,
+    return { ok: true, liveGrouping: grouped, duplicateProjectIds: localProjectId === project.projectId, pluginInstalledOnRemote: false, projectCount: 8, remoteChatHost: serverId, passiveRemoteObservation: true, hostFilterRefit: true, explicitSpatialView: true,
       structuredCommunication: { senderHostId, recipientHostId: serverId, senderAgentId: localAgent.id, recipientAgentId: agent.id }, expectedOfflineErrors };
   } finally { await stop(); }
 }

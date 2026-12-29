@@ -57,7 +57,7 @@ interface CollapseControl {
   node?: PositionedNode; x?: number; y?: number; scale?: number; width?: number; height?: number;
   stack?: number; display?: "none" | "block"; themeKey?: string;
 }
-interface Callbacks { activate(id: string): void; hover(id: string | null): void; hold(id: string, held: boolean): void; collapse(id: string): void }
+interface Callbacks { activate(id: string): void; hover(id: string | null): void; hold(id: string, held: boolean): void; collapse(id: string): void; reveal?(id: string): void }
 const styleValues = new WeakMap<HTMLElement, Map<string, { input: string; applied: string }>>();
 const css = (element: HTMLElement, values: Partial<CSSStyleDeclaration>): void => {
   let cached = styleValues.get(element);
@@ -87,6 +87,7 @@ const sameRects = (a: readonly Rect[], b: readonly Rect[]): boolean => {
   return true;
 };
 const rectKey = (rect: Rect): string => `${rect.x},${rect.y},${rect.width},${rect.height}`;
+const focusOutline = (theme: OverviewTheme): string => `2px solid ${theme.selection ?? theme.accent}`;
 const themeKey = (theme: OverviewTheme): string => [
   theme.background, theme.surface, theme.foreground, theme.muted, theme.border,
   theme.accent, theme.working, theme.waiting, theme.error, theme.selection ?? "",
@@ -269,6 +270,8 @@ export class GraphOverlay {
         control.button.setAttribute("aria-expanded", "true");
       }
     }
+    const labelledAgents = [...layout.nodes.values()].some(node =>
+      (node.kind === "agent" || node.kind === "provider-subagent") && !!node.labelBounds);
     for (const node of layout.nodes.values()) {
       let item = this.nodes.get(node.id);
       if (!item) {
@@ -297,8 +300,15 @@ export class GraphOverlay {
         button.addEventListener("click", event => { event.stopPropagation(); this.callbacks.activate(node.id); });
         button.addEventListener("pointerenter", () => this.hover(node.id));
         button.addEventListener("pointerleave", () => { if (document.activeElement !== button) this.hover(null); });
-        button.addEventListener("focus", () => this.hover(node.id));
-        button.addEventListener("blur", () => { if (!button.matches(":hover")) this.hover(null); });
+        button.addEventListener("focus", () => {
+          // Keyboard focus remains visible even before the next scene frame.
+          button.style.outline = focusOutline(this.theme);
+          this.hover(node.id);
+        });
+        button.addEventListener("blur", () => {
+          button.style.outline = "none";
+          if (!button.matches(":hover")) this.hover(null);
+        });
         button.addEventListener("keydown", event => this.onKey(event, node.id));
         this.element.appendChild(button);
         item = { button, glyph, ring, avatar, image, label, badge, activity, node, summary: "", badgeTone: "accent", interactive: true, activityShown: false }; this.nodes.set(node.id, item);
@@ -308,7 +318,8 @@ export class GraphOverlay {
       const completedGroup = node.kind === "completed-group";
       const members = completedGroup ? (node.memberIds ?? []).flatMap(id => { const member = agents.get(id); return member ? [member] : []; }) : [];
       const subordinate = node.role === "subagent";
-      const hitW = Math.max(nodeAppearance.desktopHitTarget, w), hitH = Math.max(nodeAppearance.desktopHitTarget, h);
+      const hitFloor = labelledAgents ? nodeAppearance.phoneHitTarget : nodeAppearance.desktopHitTarget;
+      const hitW = Math.max(hitFloor, w), hitH = Math.max(hitFloor, h);
       css(item.button, { width: `${hitW}px`, height: `${hitH}px`, borderRadius: node.kind === "workspace" || completedGroup ? "12px" : "10px" });
       const glyphWidth = subordinate ? nodeAppearance.subagent.backingSize : w, glyphHeight = subordinate ? nodeAppearance.subagent.backingSize : h;
       const glyphRadius = completedGroup ? "10px" : node.kind === "workspace" ? "11px" : node.kind === "project" ? "16px" : subordinate ? "6px" : "10px";
@@ -337,8 +348,13 @@ export class GraphOverlay {
         if (item.label.childElementCount) item.label.replaceChildren();
         text(item.label, completedGroup ? `${members.length} inactive` : node.label);
       }
-      css(item.label, { fontSize: `${node.kind === "project" ? graphMetrics.project.fontSize : node.kind === "workspace" ? graphMetrics.workspace.fontSize : completedGroup ? graphMetrics.completedGroup.fontSize : graphMetrics.agent.fontSize}px` });
-      css(item.label, { lineHeight: node.kind === "project" ? "22px" : node.kind === "workspace" ? "20px" : completedGroup ? "18px" : "1.3" });
+      const agentLabel = node.kind !== "project" && node.kind !== "workspace" && !completedGroup && !!node.labelBounds;
+      const labelFontSize = node.kind === "project" ? graphMetrics.project.fontSize
+        : node.kind === "workspace" ? graphMetrics.workspace.fontSize
+        : completedGroup ? graphMetrics.completedGroup.fontSize
+        : agentLabel ? 14 : graphMetrics.agent.fontSize;
+      css(item.label, { fontSize: `${labelFontSize}px` });
+      css(item.label, { lineHeight: node.kind === "project" ? "22px" : node.kind === "workspace" ? "20px" : completedGroup ? "18px" : agentLabel ? "18px" : "1.3" });
       css(item.label, { webkitLineClamp: completedGroup ? "1" : "2" });
       if (node.labelBounds) css(item.label, { left: `${node.labelBounds.x - node.position.x + hitW / 2}px`, top: `${node.labelBounds.y - node.position.y + hitH / 2}px`, width: `${node.labelBounds.width}px`, height: `${node.labelBounds.height}px`, display: "-webkit-box" });
       else if (node.kind === "workspace") css(item.label, { left: `${(hitW - w) / 2 + 10}px`, top: `${(hitH - h) / 2 + 3}px`, width: `${w - 20}px`, height: "40px", display: node.workspaceLabel ? "block" : "-webkit-box" });
@@ -399,12 +415,27 @@ export class GraphOverlay {
     this.callbacks.hold(id, held || this.hovered === id);
   }
 
+  hasFocusedNode(): boolean {
+    return !!document.activeElement && [...this.nodes.values()].some(item => !item.button.disabled && document.activeElement === item.button);
+  }
+
   /** Transfer keyboard focus when expanding a summary removes its own button. */
   focusNode(id: string): boolean {
     const item = this.nodes.get(id);
     if (!item || item.button.disabled) return false;
+    this.callbacks.reveal?.(id);
     item.button.focus({ preventScroll: true });
     return document.activeElement === item.button;
+  }
+
+  /** Keep keyboard focus on an operable overlay node rather than falling back to the canvas. */
+  focusFallback(preferredId?: string | null): boolean {
+    if (preferredId && this.focusNode(preferredId)) return true;
+    const candidates = [...this.nodes.values()].filter(item => !item.button.disabled);
+    const target = candidates.find(item => item.node.kind === "workspace")
+      ?? candidates.find(item => item.node.kind === "project")
+      ?? candidates[0];
+    return target ? this.focusNode(target.node.id) : false;
   }
 
   private onKey(event: KeyboardEvent, id: string): void {
@@ -419,7 +450,11 @@ export class GraphOverlay {
       const index = siblings.findIndex(item => item.node.id === id);
       next = siblings[(index + (event.key === "ArrowRight" ? 1 : siblings.length - 1)) % siblings.length];
     }
-    if (next && !next.button.disabled) { event.preventDefault(); next.button.focus({ preventScroll: true }); }
+    if (next && !next.button.disabled) {
+      event.preventDefault();
+      this.callbacks.reveal?.(next.node.id);
+      next.button.focus({ preventScroll: true });
+    }
   }
 
   updateTheme(theme: OverviewTheme): void {
@@ -445,6 +480,10 @@ export class GraphOverlay {
       item.activity.style.background = theme.accent;
       item.themeKey = key;
       if (changed) item.ringMode = undefined;
+    }
+    const outline = focusOutline(theme);
+    for (const item of this.nodes.values()) {
+      if (document.activeElement === item.button) item.button.style.outline = outline;
     }
     for (const control of this.collapseControls.values()) {
       if (control.themeKey === signature) continue;

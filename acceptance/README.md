@@ -1,3 +1,23 @@
+# Operational acceptance additions
+
+The 0.14.0 default is the readable Overview surface; Spatial is explicitly selected
+for existing renderer checks. `operations-fixture.ts` adds a synthetic 30-root,
+50-copy, 49-workspace, 319-agent, three-host catalogue and a 1,000-agent stress
+case. The older renderer fixtures remain unchanged. Operational checks exercise
+actual screen navigation with fixture observation; this is separate from the
+prepared payload running on an exact packaged host. Screenshot inspection,
+keyboard task completion and actual browser zoom evidence supplement geometry
+assertions. RN-Web and Hermes evidence do not establish physical-device acceptance.
+
+The new runners are:
+
+- `operations-native.cjs`: the actual `OverviewScreen` native branch through React Native Web. A fixture-only entry sets `Platform.OS` to iOS before loading the screen. It checks readable startup, native Spatial drill-down/Back history, managed-chat routing and observer/settings preservation. SDK services and Modal are stand-ins; this is not physical-device or DOM-free evidence.
+- `operations.cjs`: real `OverviewScreen` with fixture observation, settings and SDK Modal stand-ins. It verifies readable navigation, exact chat targets, return anchors, coverage, responsive panel switching and view disposal. Outputs go to `OVERVIEW_ACCEPTANCE_OUTPUT` (default `/out`). `OVERVIEW_UI_ONLY=1` skips the 1,000-agent stress check; `BUILD_ONLY=1` bundles without opening a browser; `KEEP_BUNDLES=1` retains generated bundles after a browser run; `OVERVIEW_BASELINE_SOURCE` selects an archived source snapshot. Run `operations-zoom.cjs` separately for actual browser zoom verification.
+- `operations-zoom.cjs`: invokes `operations.cjs` with `BUILD_ONLY=1 KEEP_BUNDLES=1` to build `operations-candidate.js`, then uses an isolated full Chromium profile (`channel: 'chromium'`), loopback HTTP origin and task-only MV3 extension to set and read actual browser zoom via `chrome.tabs.setZoom/getZoom`. A passing result requires zoom 2, changed CSS viewport/DPR, visible task content, working context/Find/inspector/Back controls and focus return. CSS zoom and page-scale emulation are not substitutes.
+- `operations-performance.cjs`: matched baseline/candidate bundles selected by `OVERVIEW_PERF_BASELINE_BUNDLE` (default `/baseline-output/operations-baseline.js`) and `OVERVIEW_PERF_CANDIDATE_BUNDLE` (default `/out/operations-candidate.js`), with `OVERVIEW_PERF_MODE` (`both`, `baseline`, or `candidate`), `OVERVIEW_PERF_REPETITIONS` (`>= 10`, default `12`), `OVERVIEW_PERF_OUTPUT` (default `OVERVIEW_ACCEPTANCE_OUTPUT` or `/out`), and optional source metadata (`OVERVIEW_PERF_BASELINE_SOURCE`, `OVERVIEW_PERF_BASELINE_SOURCE_SHA`, `OVERVIEW_PERF_CANDIDATE_SOURCE`, `OVERVIEW_PERF_CANDIDATE_SOURCE_SHA`). It records the configured number of measured selections after warmup (12 by default), first content, preview-only updates, sparse and 1,000-agent cases, separating in-browser event-to-paint latency from automation time. Run both sequentially without concurrent browser verification. Software-rendered results are diagnostics, not hardware acceptance.
+
+The fixture has the same fleet cardinalities as the review screenshot, with synthetic names and representative statuses; it does not reproduce the screenshot's working/unread distribution. Compact panels and 200% browser zoom need task completion and screenshot inspection, not only overflow checks. Custom non-hex palettes and physical devices remain separate accessibility checks.
+
 # Overview acceptance runners
 
 These runners exercise the real renderer and native components with sanitised
@@ -8,13 +28,12 @@ children are host-labelled workspaces. Require zero member project hit targets,
 including for an empty three-host group. The focused header reports per-host
 coverage and unknown counts use `?` where zero cannot be confirmed. The picker
 toggles real member project IDs. Applying a changed filter returns to the
-filtered overview. Back visits workspace → project root → overview. Open chat
+filtered overview. Back restores explicit navigation history; Fleet and the project breadcrumb navigate directly to ancestors. Open chat
 must target the original host even with duplicate local IDs.
 The manifest test asserts the literal
 `0.17.6 || 0.19.0 || 0.21.1 || 0.21.2 || 0.21.5 || 0.22.4 || 0.23.0` admission range for
-Overview 0.13.3; the host still performs
-the semver check, and packaged acceptance remains the evidence that an exact
-`0.23.0-workstation.N` payload is admitted. The older advertised stable cores
+Overview 0.14.0; the host still performs
+the semver check, and packaged acceptance remains the evidence that an exact host payload is admitted. The 0.14.0 prepared candidate targets installed `0.22.4-workstation.1`; admission of `0.23.0` is retained from the signed compatibility baseline and is not a claim that 0.23.0 is installed. The older advertised stable cores
 remain accepted. Candidate-host acceptance must separately verify passive
 snapshot capabilities, projectless directory pages and absent null-ID icon
 requests, archive/upsert cursor ordering, rewind, reconnect, replay suppression
@@ -177,10 +196,15 @@ docker run --rm --init --user 1000:1000 --network none --shm-size 2g \
   --mount "type=bind,src=$OVERVIEW_SOURCE,dst=/plugin,readonly" \
   --mount type=bind,src=/tmp/overview-010,dst=/out \
   --mount type=bind,src=/usr/share/fonts,dst=/usr/share/fonts,readonly \
-  --env XDG_CACHE_HOME=/tmp/cache --env PLAYWRIGHT_BROWSERS_PATH=/cache/playwright \
+  --workdir /plugin \
+  --env npm_config_cache=/tmp/npm \
+  --env XDG_CACHE_HOME=/tmp/cache --env XDG_DATA_HOME=/tmp/data \
+  --env PLAYWRIGHT_BROWSERS_PATH=/cache/playwright \
   "$overview_check_image" \
   node /plugin/acceptance/renderer.cjs
 ```
+
+With the same mounts, workdir `/plugin`, and writable `/tmp` cache environment variables (`npm_config_cache=/tmp/npm`, `XDG_CACHE_HOME=/tmp/cache`, `XDG_DATA_HOME=/tmp/data`), run `node node_modules/vitest/vitest.mjs run`, `npm run typecheck`, `OVERVIEW_ACCEPTANCE_OUTPUT=/out node /plugin/acceptance/operations.cjs`, and separately `OVERVIEW_ACCEPTANCE_OUTPUT=/out node /plugin/acceptance/operations-zoom.cjs`. For `operations-performance.cjs`, additionally mount the archived baseline checkout read-only at `/baseline` and a writable baseline output directory at `/baseline-output` (using `--cpus 2 --memory 4g` to bound software runs consistently).
 
 For changes to those components, select `native-preview.cjs`, `floating.cjs` or `native-interaction.cjs`. The native
 interaction runner needs neither the browser cache nor the font mount. Read
@@ -216,10 +240,12 @@ every host. Set client approval to `not-present` on `0.17.6-workstation.2` and
 `required` on `0.19.0-workstation.1`, `0.21.1-workstation.N`, `0.21.2-workstation.N`,
 `0.21.5-workstation.N`, `0.22.4-workstation.N` and `0.23.0-workstation.N`. On the latter hosts the harness
 exercises the approval sheet for the exact plugin and serving host in its isolated
-browser. For the current candidate, select the eventual exact `0.23.0-workstation.N`
-package and runtime version; the manifest admits `0.23.0` through its stable core.
-The earlier host selections are retained for historical and rollback acceptance.
-The source candidate has not yet passed packaged-host acceptance.
+browser. The 0.14.0 candidate targets the retained exact `0.22.4-workstation.1`
+package, with the installed 0.13.2 Overview payload as its rollback predecessor.
+The manifest also retains `0.23.0` admission through its stable core; testing or
+deploying that future host package is a separate operation. Bind each recorded
+pass to the exact prepared-payload content identity and package SHA, not just a
+version label or source-checkout result.
 
 Every run requires the expectation values. The harness hashes the package before
 starting the daemon and fails on mismatch, then reads the prepared directory's
