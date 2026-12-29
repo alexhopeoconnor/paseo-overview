@@ -304,10 +304,13 @@ committed transform.
 
 ## Host requirements
 
-Source verification also runs all three TypeScript configurations and 420 unit tests against the candidate 0.22.4 fork SDK. The historical SDK pin remains for older-host API coverage; packaged-host acceptance remains a separate gate.
+Source verification checks all three TypeScript configurations against both the
+locked `@getpaseo/plugin` `0.16.1` SDK and the candidate `0.23.0` fork SDK exports.
+Unit tests use the locked SDK. These checks preserve older-host API coverage;
+packaged-host interoperability remains a separate acceptance gate.
 
 The manifest admits the exact stable cores `0.17.6`, `0.19.0`, `0.21.1`,
-`0.21.2`, `0.21.5` and `0.22.4`, so a `0.22.4-workstation.N` host is admitted
+`0.21.2`, `0.21.5`, `0.22.4` and `0.23.0`, so a `0.23.0-workstation.N` host is admitted
 through its stable core. All earlier advertised cores remain accepted.
 Admission is not capability support. The plugin uses the public plugin SDK; its
 development pin remains `0.16.1`, and its `zod` 4.6.7 already matches the v0.21.5
@@ -343,6 +346,12 @@ host provides these additions. The managed deployment lock records exact tested
 host distribution, source revision and package hash. Missing APIs remain visible
 as coverage errors; there is no fallback to an operation that loads an agent.
 
+On Paseo `0.23.0` hosts enforcing plugin RPC and settings scopes, Overview's
+`summary` RPC retains the upstream `daemon.manage` owner/admin default and host
+Appearance settings remain owner/admin-scoped; collaborator/scoped clients without
+`daemon.manage` do not receive the server summary RPC or edit host-shared
+Appearance settings.
+
 Accept a new payload against the exact packaged host, not the manifest literal
 alone. Record the plugin source commit, payload hash and package hash separately,
 then confirm both app and daemon admission. With a dirty Codium editor and
@@ -352,7 +361,7 @@ and `projects.getIcon` bytes must come from the current host client, and an icon
 revision must replace the cached bytes. Real host removal must release those
 subscriptions and must not replay the old host. The exact packaged-plugin runner
 remains `acceptance/packaged.cjs`; set `OVERVIEW_EXPECT_RUNTIME_VERSION` to the
-eventual exact `0.22.4-workstation.N` candidate package and use `required` for chat
+eventual exact `0.23.0-workstation.N` candidate package and use `required` for chat
 previews and client approval on that host. Source verification does not replace
 this packaged-host acceptance.
 

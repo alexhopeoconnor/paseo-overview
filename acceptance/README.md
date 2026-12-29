@@ -11,10 +11,10 @@ toggles real member project IDs. Applying a changed filter returns to the
 filtered overview. Back visits workspace → project root → overview. Open chat
 must target the original host even with duplicate local IDs.
 The manifest test asserts the literal
-`0.17.6 || 0.19.0 || 0.21.1 || 0.21.2 || 0.21.5 || 0.22.4` admission range for
-Overview 0.13.2; the host still performs
+`0.17.6 || 0.19.0 || 0.21.1 || 0.21.2 || 0.21.5 || 0.22.4 || 0.23.0` admission range for
+Overview 0.13.3; the host still performs
 the semver check, and packaged acceptance remains the evidence that an exact
-`0.22.4-workstation.N` payload is admitted. The older advertised stable cores
+`0.23.0-workstation.N` payload is admitted. The older advertised stable cores
 remain accepted. Candidate-host acceptance must separately verify passive
 snapshot capabilities, projectless directory pages and absent null-ID icon
 requests, archive/upsert cursor ordering, rewind, reconnect, replay suppression
@@ -214,10 +214,10 @@ behavior. Set:
 For the supported workstation packages, use `required` for chat previews on
 every host. Set client approval to `not-present` on `0.17.6-workstation.2` and
 `required` on `0.19.0-workstation.1`, `0.21.1-workstation.N`, `0.21.2-workstation.N`,
-`0.21.5-workstation.N` and `0.22.4-workstation.N`. On the latter hosts the harness
+`0.21.5-workstation.N`, `0.22.4-workstation.N` and `0.23.0-workstation.N`. On the latter hosts the harness
 exercises the approval sheet for the exact plugin and serving host in its isolated
-browser. For the current candidate, select the eventual exact `0.22.4-workstation.N`
-package and runtime version; the manifest admits `0.22.4` through its stable core.
+browser. For the current candidate, select the eventual exact `0.23.0-workstation.N`
+package and runtime version; the manifest admits `0.23.0` through its stable core.
 The earlier host selections are retained for historical and rollback acceptance.
 The source candidate has not yet passed packaged-host acceptance.
 
