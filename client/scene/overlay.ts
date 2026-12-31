@@ -352,13 +352,12 @@ export class GraphOverlay {
         if (item.label.childElementCount) item.label.replaceChildren();
         text(item.label, completedGroup ? `${members.length} inactive` : node.label);
       }
-      const agentLabel = node.kind !== "project" && node.kind !== "workspace" && !completedGroup && !!node.labelBounds;
       const labelFontSize = node.kind === "project" ? graphMetrics.project.fontSize
         : node.kind === "workspace" ? graphMetrics.workspace.fontSize
         : completedGroup ? graphMetrics.completedGroup.fontSize
-        : agentLabel ? 14 : graphMetrics.agent.fontSize;
+        : graphMetrics.agent.fontSize;
       css(item.label, { fontSize: `${labelFontSize}px` });
-      css(item.label, { lineHeight: node.kind === "project" ? "22px" : node.kind === "workspace" ? "20px" : completedGroup ? "18px" : agentLabel ? "18px" : "1.3" });
+      css(item.label, { lineHeight: node.kind === "project" ? "22px" : node.kind === "workspace" ? "20px" : completedGroup ? "18px" : "1.3" });
       css(item.label, { webkitLineClamp: completedGroup ? "1" : "2" });
       if (node.labelBounds) css(item.label, { left: `${node.labelBounds.x - node.position.x + hitW / 2}px`, top: `${node.labelBounds.y - node.position.y + hitH / 2}px`, width: `${node.labelBounds.width}px`, height: `${node.labelBounds.height}px`, display: "-webkit-box" });
       else if (node.kind === "workspace") css(item.label, { left: `${(hitW - w) / 2 + 10}px`, top: `${(hitH - h) / 2 + 3}px`, width: `${w - 20}px`, height: "40px", display: node.workspaceLabel ? "block" : "-webkit-box" });
@@ -787,7 +786,7 @@ export class GraphOverlay {
       this.occupied.push(box);
       const sourceX = anchor.x + anchor.width / 2, sourceY = anchor.y + anchor.height / 2;
       const toX = Math.max(box.x, Math.min(box.x + box.width, sourceX)), toY = Math.max(box.y, Math.min(box.y + box.height, sourceY));
-      const dx = toX - sourceX, dy = toY - sourceY, length = Math.hypot(dx, dy);
+      const dx = toX - sourceX, dy = toY - sourceY;
       const from = boundaryPoint(anchor, { x: toX, y: toY }, 2);
       const pointerKey = `${from.x}:${from.y}:${toX - from.x}:${toY - from.y}:${Math.atan2(dy, dx)}`;
       if (item.pointerKey !== pointerKey) {

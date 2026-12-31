@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { nativeGraphLayout, nativeInitialScrollX, nativeLayoutInputs, nativeSummary, nativeUnassignedScope, sameNativeLayoutInputs, type NativeGraphLayout } from "../client/native-layout";
+import { nativeGraphLayout, nativeInitialScrollX, nativeLayoutInputs, nativeSummary, type NativeGraphLayout } from "../client/native-layout";
 import { projectView } from "../client/project-filter";
 import { unassignedScopeId } from "../shared/presentation";
 import { StableLayout } from "../client/layout";
@@ -7,6 +7,7 @@ import { nodeAppearance } from "../client/appearance";
 import { rectsOverlap, segmentIntersectsRect, segmentsCross } from "../client/geometry";
 import type { OverviewHostState, OverviewModel, OverviewNode } from "../shared/model";
 
+const nativeUnassignedScope = (hostId: string) => ({ kind: "unassigned" as const, id: unassignedScopeId(hostId) });
 const hostId = "host";
 const hostState = (id = hostId, connection: OverviewHostState["connection"] = "connected"): OverviewHostState => ({
   id, label: `${id} host`, connection, readiness: { projects: true, workspaces: true, agents: true }, freshness: "current",
@@ -212,12 +213,14 @@ describe("native layout inputs", () => {
   it("memoizes native geometry across event-only models but not status or host-label changes", () => {
     const model = fixture();
     const groups = new Map(), protectedIds = new Set<string>();
-    const base = nativeLayoutInputs(model, null, 360, groups, protectedIds);
+    const inputs = (value: OverviewModel) => nativeLayoutInputs(value, null, 360, groups, protectedIds);
+    const base = inputs(model);
+    const unchanged = (value: OverviewModel) => inputs(value).every((item, i) => Object.is(item, base[i]));
     const eventOnly = { ...model, revision: model.revision + 1, events: [{ id: "event", hostId, nodeId: "a0", kind: "message" as const, timestamp: 1 }] };
-    expect(sameNativeLayoutInputs(base, nativeLayoutInputs(eventOnly, null, 360, groups, protectedIds))).toBe(true);
+    expect(unchanged(eventOnly)).toBe(true);
     const changed = { ...model, nodes: model.nodes.map(node => ({ ...node, state: "working" as const })) };
-    expect(sameNativeLayoutInputs(base, nativeLayoutInputs(changed, null, 360, groups, protectedIds))).toBe(false);
+    expect(unchanged(changed)).toBe(false);
     const renamedHost = { ...model, hosts: model.hosts.map(host => ({ ...host, label: "Renamed host" })) };
-    expect(sameNativeLayoutInputs(base, nativeLayoutInputs(renamedHost, null, 360, groups, protectedIds))).toBe(false);
+    expect(unchanged(renamedHost)).toBe(false);
   });
 });

@@ -5,11 +5,6 @@ export interface PreparedRoutingScene {
   route(start: Point, end: Point): Point[] | null;
 }
 
-export interface PreparedRoutingOptions {
-  /** Shared moving-range scenes skip the O(vertices) precheck that static fallbacks use. */
-  incomingPrecheck?: boolean;
-}
-
 interface IndexedObstacle {
   rect: Rect;
   x0: number; y0: number; x1: number; y1: number;
@@ -103,8 +98,7 @@ class VertexHeap {
 }
 
 /** Conservative snapshot and reusable search for one obstacle/viewport set. */
-export function prepareRoutingScene(obstacles: readonly Rect[], viewport: Rect, options: PreparedRoutingOptions = {}): PreparedRoutingScene {
-  const incomingPrecheck = options.incomingPrecheck ?? true;
+export function prepareRoutingScene(obstacles: readonly Rect[], viewport: Rect): PreparedRoutingScene {
   const snapshot = obstacles.map(rect => ({ x: rect.x, y: rect.y, width: rect.width, height: rect.height }));
   const view = { x: viewport.x, y: viewport.y, width: viewport.width, height: viewport.height };
   const xs = [view.x + 10, view.x + view.width - 10];
@@ -179,7 +173,7 @@ export function prepareRoutingScene(obstacles: readonly Rect[], viewport: Rect, 
       if (!endVisibility[index]) endVisibility[index] = clear(vertices[index]!, end) ? 1 : -1;
       return endVisibility[index] === 1;
     };
-    if (incomingPrecheck && !vertices.some((_, index) => index >= 2 && reachesEnd(index))) return null;
+    if (!vertices.some((_, index) => index >= 2 && reachesEnd(index))) return null;
 
     // Any visible final leg supplies an upper bound. Dijkstra still visits in
     // (cost, original index) order, including ties. Allow for roundoff over a

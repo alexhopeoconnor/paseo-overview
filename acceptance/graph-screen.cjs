@@ -1,96 +1,21 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
-const http = require('node:http');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { spawnSync } = require('node:child_process');
-const { chromium } = require('/fork/node_modules/playwright');
+const { createZoomHarness, settle } = require('./zoom-harness.cjs');
 
-/**
- * Main-graph 200% browser zoom and screen focus/camera proof.
- * Reuses the verified operations harness without editing it: the bundle is
- * built by operations.cjs BUILD_ONLY=1 KEEP_BUNDLES=1, served from a loopback
- * HTTP origin, and browser zoom is driven through a task-only MV3 extension
- * (chrome.tabs.setZoom/getZoom), exactly like operations-zoom.cjs.
- * Graph-only assertions: camera controls (data-overview-camera),
- * overview-graph-reset/fit-all/zoom-in/zoom-out, node buttons
- * overview-graph-${node.id}, plain-wheel graph zoom versus Ctrl-wheel browser
- * passthrough, selection focus return, project->workspace->Back camera
- * restoration and keyboard operation at zoom 1 (1080x890 DPR 1) and zoom 2
- * (540x445 DPR 2). Only laid-out nodes inside the viewport are clicked; the
- * all-projects framing keeps most of the pan surface offscreen by design.
- */
-
+// Exercise the screen and keyboard controls at real tab zoom 1 and 2.
 const output = process.env.OVERVIEW_ACCEPTANCE_OUTPUT || '/out';
-const extension = path.join(output, 'mv3-zoom-extension');
-const profile = path.join(output, 'chromium-profile');
-const bundle = path.join(output, 'operations-candidate.js');
+const harness = createZoomHarness({ output, extensionName: 'Overview acceptance graph screen zoom only' });
+const { bundle, tabZoom } = harness;
 const SOURCE_FILES = [
   'client/scene/renderer.ts', 'client/scene/viewport.ts', 'client/scene/overlay.ts', 'client/scene/metrics.ts',
   'client/screen.tsx', 'client/layout.ts', 'shared/renderer.ts', 'acceptance/graph-screen.cjs',
+  'acceptance/zoom-harness.cjs',
 ];
-const settle = page => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
 const CAMERA_ACTIONS = ["zoom-out", "zoom-in", "reset", "fit-all"];
 const cameraButton = action => `button[data-overview-camera="${action}"]`;
 const graphNode = id => `button[id="overview-graph-${id}"]`;
-const browserArgs = [
-  '--no-sandbox', '--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader',
-  `--disable-extensions-except=${extension}`, `--load-extension=${extension}`,
-];
-
-async function prepare() {
-  await fs.mkdir(output, { recursive: true });
-  const built = spawnSync(process.execPath, ['acceptance/operations.cjs'], {
-    cwd: '/plugin',
-    env: { ...process.env, BUILD_ONLY: '1', KEEP_BUNDLES: '1', OVERVIEW_ACCEPTANCE_OUTPUT: output },
-    stdio: 'inherit',
-  });
-  if (built.status !== 0) throw new Error(`Candidate bundle failed with status ${built.status}`);
-  await fs.mkdir(extension, { recursive: true });
-  await fs.writeFile(path.join(extension, 'manifest.json'), JSON.stringify({
-    manifest_version: 3,
-    name: 'Overview acceptance graph screen zoom only',
-    version: '1.0.0',
-    permissions: ['tabs'],
-    background: { service_worker: 'background.js' },
-  }, null, 2));
-  await fs.writeFile(path.join(extension, 'background.js'), 'chrome.runtime.onInstalled.addListener(() => {});\n');
-}
-
-async function origin() {
-  const html = '<!doctype html><html><meta name="viewport" content="width=device-width,initial-scale=1"><style>*{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;font-family:Arial,sans-serif;background:#f7f8fb}#app{height:100%;display:flex;flex-direction:column}button,input{font-family:inherit}</style><div id="app"></div><script src="/operations.js"></script></html>';
-  const server = http.createServer(async (request, response) => {
-    try {
-      if (request.url === '/operations.js') {
-        response.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store' });
-        response.end(await fs.readFile(bundle));
-        return;
-      }
-      if (request.url === '/favicon.ico') { response.writeHead(204); response.end(); return; }
-      response.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
-      response.end(html);
-    } catch (error) {
-      response.writeHead(500, { 'content-type': 'text/plain' });
-      response.end(String(error));
-    }
-  });
-  await new Promise((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(0, '127.0.0.1', resolve);
-  });
-  const address = server.address();
-  return { server, url: `http://127.0.0.1:${address.port}/` };
-}
-
-async function tabZoom(worker, value) {
-  return worker.evaluate(async next => {
-    const tabs = await chrome.tabs.query({});
-    const tab = tabs.find(item => item.url?.startsWith('http://127.0.0.1:'));
-    if (!tab?.id) throw new Error(`Fixture tab not found: ${JSON.stringify(tabs.map(item => item.url))}`);
-    if (next !== undefined) await chrome.tabs.setZoom(tab.id, next);
-    return { tabId: tab.id, zoom: await chrome.tabs.getZoom(tab.id), url: tab.url };
-  }, value);
-}
 
 function nodeRects(page) {
   return page.evaluate(() => {
@@ -328,33 +253,24 @@ async function selectionFocusReturn(page, shot) {
     screenshots: [], failures: [], errors: [], sourcesSha256: {},
   };
   let context;
-  let server;
   let page;
   let cdp;
   const record = (name, error) => results.failures.push({ name, error: error instanceof Error ? error.message : String(error) });
 
   try {
-    await prepare();
+    await harness.prepare();
     const hashes = { 'operations-candidate.js': crypto.createHash('sha256').update(await fs.readFile(bundle)).digest('hex') };
     for (const file of SOURCE_FILES) {
       hashes[file] = crypto.createHash('sha256').update(await fs.readFile(path.join('/plugin', file))).digest('hex');
     }
     results.sourcesSha256 = hashes;
     await fs.writeFile(path.join(output, 'sources-sha256.json'), JSON.stringify(hashes, null, 2));
-    const served = await origin();
-    server = served.server;
-    context = await chromium.launchPersistentContext(profile, {
-      channel: 'chromium',
-      headless: true,
-      viewport: { width: 1080, height: 890 },
-      deviceScaleFactor: 1,
-      reducedMotion: 'reduce',
-      args: browserArgs,
-    });
-    results.browser = context.browser()?.version() || chromium.name();
-    page = context.pages()[0] || await context.newPage();
+    const launched = await harness.launch();
+    context = launched.context;
+    page = launched.page;
+    results.browser = launched.browser;
     page.on('pageerror', error => results.errors.push(error.message));
-    await page.goto(served.url, { waitUntil: 'load' });
+    await page.goto(launched.url, { waitUntil: 'load' });
 
     // ---- Zoom 1: fresh default Graph, camera controls, reset/fit-all, wheels ----
     const ready = await graphReady(page);
@@ -543,10 +459,7 @@ async function selectionFocusReturn(page, shot) {
     if (page) await page.screenshot({ path: path.join(output, 'graph-screen-failure.png') }).catch(() => {});
   } finally {
     await cdp?.detach().catch(() => {});
-    await context?.close();
-    if (server) await new Promise(resolve => server.close(resolve));
-    await fs.rm(profile, { recursive: true, force: true });
-    await fs.rm(extension, { recursive: true, force: true });
+    await harness.close();
     await fs.writeFile(path.join(output, 'graph-screen-results.json'), JSON.stringify(results, null, 2));
     console.log(JSON.stringify({ verified: results.verified, failures: results.failures, screenshots: results.screenshots }, null, 2));
   }

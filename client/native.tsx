@@ -57,15 +57,9 @@ export function NativeOverview({ model, theme, presentation, onAction, onNavigat
   const revealedSelection = useRef<string | null>(null);
   const pendingGroupFocus = useRef<string | null>(null);
   const protectedIds = useMemo(() => new Set(presentation.selectedId ? [presentation.selectedId] : []), [presentation.selectedId]);
-  const hostSignature = useMemo(() => model.hosts.map(host => `${host.id}\u0000${host.label}\u0000${host.connection}\u0000${host.freshness}\u0000${Object.values(host.readiness).join()}\u0000${host.error ?? ""}`).join("\u0001"), [model.hosts]);
-  // Event-only publications replace the composed model object and host array but
-  // keep graph arrays and host labels. Do not rebuild native geometry for them.
-  const layoutInputs = useMemo(() => nativeLayoutInputs(model, presentation.scope, width, presentation.groups, protectedIds), [
-    model.projects, model.workspaces, model.nodes, model.edges, hostSignature,
-    presentation.scope?.kind, presentation.scope?.id, presentation.groups, protectedIds, width,
-  ]);
-  const layout = useMemo(() => nativeGraphLayout(layoutInputs.model, layoutInputs.scope, layoutInputs.width,
-    { groups: layoutInputs.groups, protectedIds: layoutInputs.protectedIds }), [layoutInputs]);
+  const layout = useMemo(() => nativeGraphLayout(model, presentation.scope, width,
+    { groups: presentation.groups, protectedIds }),
+    nativeLayoutInputs(model, presentation.scope, width, presentation.groups, protectedIds));
   const ownership = useMemo(() => buildOwnershipIndex(model), [model.projects, model.workspaces, model.nodes, model.edges]);
   const agents = useMemo(() => new Map(model.nodes.map(node => [node.id, node])), [model.nodes]);
   const delegated = useMemo(() => new Set(model.edges.filter(edge => edge.kind === "delegation").flatMap(edge => [edge.source, edge.target])), [model.edges]);

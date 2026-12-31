@@ -89,10 +89,6 @@ export function referenceRouteBetweenPoints(start: Point, end: Point, obstacles:
   return usable[0] ?? referenceVisibilityPath(start, end, obstacles, viewport, clear);
 }
 
-export function referencePathLength(points: readonly Point[]): number {
-  return points.slice(1).reduce((sum, point, index) => sum + referenceDistance(points[index]!, point), 0);
-}
-
 export function seededRandom(seed: number): () => number {
   let state = seed >>> 0;
   return () => {

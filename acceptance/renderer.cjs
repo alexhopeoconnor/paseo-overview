@@ -139,6 +139,7 @@ async function capturedReplay(browser, fixturePath, errors) {
     const agent = first.locator('[data-overview-kind="agent"], [data-overview-kind="provider-subagent"]').first();
     if (await agent.count()) {
       const id = await agent.getAttribute('data-overview-id');
+      await agent.focus(); await settle(first);
       const inputStart = Date.now();
       await agent.click();
       await settle(first);
@@ -150,10 +151,12 @@ async function capturedReplay(browser, fixturePath, errors) {
     if (await group.count()) {
       const id = await group.getAttribute('data-overview-id');
       const members = JSON.parse(await group.getAttribute('data-overview-members') || '[]');
+      await group.focus(); await settle(first);
       await group.click(); await settle(first);
       assert.ok(members.length > 1);
       for (const member of members) assert.equal(await node(first, member).count(), 1);
       const collapse = first.locator(`[data-overview-collapse="${id}"]`);
+      await collapse.focus(); await settle(first);
       await collapse.click(); await settle(first);
       assert.equal(await node(first, id).count(), 1);
       interactions.groupMembers = members.length;
@@ -186,9 +189,9 @@ async function capturedReplay(browser, fixturePath, errors) {
       const after = await first.evaluate(() => window.overviewTest.delegationEvidence());
       assert.ok(after.length > 0, 'Captured scene exposes visible delegation lines after activity');
       assert.ok(after.every(line => line.matched), 'Visible delegation lines match overlay routes after activity');
-      interactions.delegations = { before: before.length, after: after.length,
-        lineGeometryChanged: JSON.stringify(before.map(line => line.points)) !== JSON.stringify(after.map(line => line.points)),
-        limitation: 'An unchanged line does not verify moving attachment behavior.' };
+      assert.deepEqual(after.map(line => line.points), before.map(line => line.points),
+        'Activity must not move delegation endpoints or change the route');
+      interactions.delegations = { before: before.length, after: after.length, lineGeometryChanged: false };
     } else interactions.delegations = 'No delegation source in captured final model';
     assert.deepEqual(await first.evaluate(() => window.overviewTest.state.errors), []);
     return { openings: opened.map(tab => tab.replayEvidence), focusAndTwoFramesMs, visibilityBefore, visibilityAfter, interactions,

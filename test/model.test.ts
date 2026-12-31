@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { appearancePolicy, appearancePalettes, resolvedOverviewTheme } from "../client/appearance-policy";
 import { buildOwnershipIndex, displayId, normalise } from "../client/normalize";
-import { canRetainSelection, initialPresentation, reconcilePresentation, reducePresentation } from "../client/presentation";
+import { initialPresentation, reconcilePresentation, reducePresentation } from "../client/presentation";
 import { createProjectView, logicalProjectGroups, projectView } from "../client/project-filter";
 import { composeHostSnapshots, emptyOverviewModel, hostForDisplayId, isHostAuthoritative } from "../shared/hosts";
 import type { OverviewCommunication, OverviewEvent, OverviewModel, OverviewProject } from "../shared/model";

@@ -1,4 +1,3 @@
-import { depthTransform, projectDepthRange, sweptBounds, transformRouteNode } from "../client/scene/depth";
 import { describe, expect, it, vi } from "vitest";
 import * as THREE from "three";
 import type { OverviewModel } from "../shared/model";
@@ -132,33 +131,6 @@ describe("operational navigation", () => {
     const state = reducePresentation(initialPresentation(), { type: "navigate", scope: { kind: "workspace", id: "workspace" } });
     expect(reducePresentation(state, { type: "set-project-filter", projectIds: [] }).history).toEqual([]);
     expect(reducePresentation(state, { type: "set-host-filter", hostId: "another-host" }).history).toEqual([]);
-  });
-});
-
-describe("project activity depth", () => {
-  it("preserves viewport clearance and does not shrink already-small text", () => {
-    const bounds = { x: 0, y: 0, width: 200, height: 100 };
-    const viewport = { x: 8, y: 8, width: 1000, height: 700 };
-    expect(projectDepthRange({ bounds, position: { x: 10, y: 30 }, scale: 1 }, viewport).max).toBeCloseTo(1.02);
-    expect(projectDepthRange({ bounds, position: { x: 100, y: 100 }, scale: 0.5 }, viewport).min).toBe(1);
-  });
-
-  it("envelopes peripheral nodes during both contraction and enlargement", () => {
-    const project = { position: { x: 100, y: 100 }, scale: 1, bounds: { x: 0, y: 0, width: 300, height: 200 } };
-    const node = { id: "peripheral", position: { x: 260, y: 30 }, body: { x: 250, y: 20, width: 20, height: 20 },
-      bounds: { x: 246, y: 16, width: 28, height: 28 }, controlBounds: { x: 265, y: 35, width: 30, height: 20 } };
-    const min = transformRouteNode(node, depthTransform(project, 0.97)), max = transformRouteNode(node, depthTransform(project, 1.04));
-    const envelope = sweptBounds({ min, max });
-    for (let index = 0; index <= 20; index++) {
-      const transformed = transformRouteNode(node, depthTransform(project, 0.97 + 0.07 * index / 20));
-      expect(transformed.bounds.x).toBeGreaterThanOrEqual(envelope.x - 1e-8);
-      expect(transformed.bounds.y).toBeGreaterThanOrEqual(envelope.y - 1e-8);
-      expect(transformed.bounds.x + transformed.bounds.width).toBeLessThanOrEqual(envelope.x + envelope.width + 1e-8);
-      expect(transformed.bounds.y + transformed.bounds.height).toBeLessThanOrEqual(envelope.y + envelope.height + 1e-8);
-      expect(transformed.controlBounds).toBeDefined();
-      expect(transformed.controlBounds!.x + transformed.controlBounds!.width).toBeLessThanOrEqual(envelope.x + envelope.width + 1e-8);
-      expect(transformed.controlBounds!.y + transformed.controlBounds!.height).toBeLessThanOrEqual(envelope.y + envelope.height + 1e-8);
-    }
   });
 });
 

@@ -21,7 +21,7 @@ import { advancePulseJourney, createPulseJourney, type PulseJourney } from "./pu
 import { Communications, type CommunicationInput } from "./communications";
 import type { Line2 } from "three/addons/lines/Line2.js";
 import { clampCamera, frameBounds, projectTransform, zoomAt } from "./viewport";
-import { advanceElevation, type ElevationInput } from "./elevation";
+import { advanceElevation, type ProjectRelation } from "./elevation";
 import { ProceduralAmbientGrid } from "./ambient";
 import { viewDepthForScale, type ProjectSpatialPresentation } from "./spatial";
 import { DEFAULT_APPEARANCE } from "../../shared/settings";
@@ -33,7 +33,7 @@ interface Cluster {
   layout: ProjectLayout; group: THREE.Group;
   nodes: Map<string, VisualNode>; lines: Map<string, Line2>;
   signature: string; opacity: number; routedAt: number;
-  elevation: number; fullViewElevation: number; relation: ElevationInput["relation"];
+  elevation: number; relation: ProjectRelation;
   simulation: ProjectTransform; displayed: ProjectTransform;
   screenRoutes: Point[][];
 }
@@ -503,7 +503,7 @@ export function createOverviewRenderer(parentValue: unknown, options: OverviewMo
         const group = new THREE.Group(); group.position.set(initialPosition.x, initialPosition.y, 0); group.scale.setScalar(initialScale);
         scene.add(group);
         cluster = { layout: project, group, nodes: new Map(), lines: new Map(), signature: "", opacity: 1, routedAt: 0,
-          elevation: 0.25, fullViewElevation: 0.25, relation: "full-view",
+          elevation: 0.25, relation: "full-view",
           simulation: { ...initialPosition, scale: initialScale }, displayed: { ...initialPosition, scale: initialScale },
           screenRoutes: [] }; clusters.set(project.id, cluster);
         geometryDirty.add(project.id);
@@ -716,10 +716,8 @@ export function createOverviewRenderer(parentValue: unknown, options: OverviewMo
         : relation === "background" ? 0.25 - 0.19 * policy.depthStrength : 0.25;
       // Elevation changes the context cue, never the graph transform. Reduced
       // motion and appearance changes take effect without an easing tail.
-      if (relationChanged && relation === "full-view") cluster.elevation = cluster.fullViewElevation;
-      else if (!animate) cluster.elevation = targetElevation;
-      else if (animate && (clusterLive || relation !== "full-view") && (!heldDepth || relation !== "full-view") &&
-        (!structuralTransition || relation !== "full-view")) {
+      if (!animate || relation === "full-view") cluster.elevation = targetElevation;
+      else {
         cluster.elevation = advanceElevation(cluster.elevation, targetElevation, elapsedSeconds, policy.responseRate);
         if (Math.abs(cluster.elevation - targetElevation) > 0.00001) continuous = true;
       }
@@ -1132,10 +1130,8 @@ export function createOverviewRenderer(parentValue: unknown, options: OverviewMo
         consumeCommunicationEvents(input.catalog.events, Date.now());
         communications.clear(); liveCommunications.clear(); pendingRemoval = null;
         cameraReady = false;
-        if (input.refit) {
-          focused = null; cameraHistory.clear();
-          fitRequested = true;
-        }
+        focused = null; cameraHistory.clear();
+        fitRequested = true;
         for (const cluster of clusters.values()) cluster.simulation = { ...cluster.displayed };
         structuralTransition = true; delegationDirty = true;
       }

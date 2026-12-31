@@ -1,79 +1,13 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
-const http = require('node:http');
 const path = require('node:path');
-const { spawnSync } = require('node:child_process');
-const { chromium } = require('/fork/node_modules/playwright');
+const { createZoomHarness, settle } = require('./zoom-harness.cjs');
 
 const output = process.env.OVERVIEW_ACCEPTANCE_OUTPUT || '/out';
-const extension = path.join(output, 'mv3-zoom-extension');
-const profile = path.join(output, 'chromium-profile');
-const bundle = path.join(output, 'operations-candidate.js');
-const settle = page => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+const harness = createZoomHarness({ output, extensionName: 'Overview acceptance zoom only' });
+const { tabZoom } = harness;
 const byId = (page, id) => page.getByTestId(id);
 const graphNode = (page, id) => page.locator(`[id="overview-graph-${id}"]`);
-const browserArgs = [
-  '--no-sandbox', '--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader',
-  `--disable-extensions-except=${extension}`, `--load-extension=${extension}`,
-];
-
-async function prepare() {
-  await fs.mkdir(output, { recursive: true });
-  const built = spawnSync(process.execPath, ['acceptance/operations.cjs'], {
-    cwd: '/plugin',
-    env: { ...process.env, BUILD_ONLY: '1', KEEP_BUNDLES: '1', OVERVIEW_ACCEPTANCE_OUTPUT: output },
-    stdio: 'inherit',
-  });
-  if (built.status !== 0) throw new Error(`Candidate bundle failed with status ${built.status}`);
-  await fs.mkdir(extension, { recursive: true });
-  await fs.writeFile(path.join(extension, 'manifest.json'), JSON.stringify({
-    manifest_version: 3,
-    name: 'Overview acceptance zoom only',
-    version: '1.0.0',
-    permissions: ['tabs'],
-    background: { service_worker: 'background.js' },
-  }, null, 2));
-  await fs.writeFile(path.join(extension, 'background.js'), 'chrome.runtime.onInstalled.addListener(() => {});\n');
-}
-
-async function origin() {
-  const html = '<!doctype html><html><meta name="viewport" content="width=device-width,initial-scale=1"><style>*{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;font-family:Arial,sans-serif;background:#f7f8fb}#app{height:100%;display:flex;flex-direction:column}button,input{font-family:inherit}</style><div id="app"></div><script src="/operations.js"></script></html>';
-  const server = http.createServer(async (request, response) => {
-    try {
-      if (request.url === '/operations.js') {
-        response.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store' });
-        response.end(await fs.readFile(bundle));
-        return;
-      }
-      if (request.url === '/favicon.ico') {
-        response.writeHead(204);
-        response.end();
-        return;
-      }
-      response.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
-      response.end(html);
-    } catch (error) {
-      response.writeHead(500, { 'content-type': 'text/plain' });
-      response.end(String(error));
-    }
-  });
-  await new Promise((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(0, '127.0.0.1', resolve);
-  });
-  const address = server.address();
-  return { server, url: `http://127.0.0.1:${address.port}/` };
-}
-
-async function tabZoom(worker, value) {
-  return worker.evaluate(async next => {
-    const tabs = await chrome.tabs.query({});
-    const tab = tabs.find(item => item.url?.startsWith('http://127.0.0.1:'));
-    if (!tab?.id) throw new Error(`Fixture tab not found: ${JSON.stringify(tabs.map(item => item.url))}`);
-    if (next !== undefined) await chrome.tabs.setZoom(tab.id, next);
-    return { tabId: tab.id, zoom: await chrome.tabs.getZoom(tab.id), url: tab.url };
-  }, value);
-}
 
 async function statusFilter(page, filter) {
   await byId(page, 'overview-status-filter').click();
@@ -162,24 +96,15 @@ function assertRectClose(actual, expected, label) {
     errors: [],
   };
   let context;
-  let server;
   let page;
   try {
-    await prepare();
-    const served = await origin();
-    server = served.server;
-    context = await chromium.launchPersistentContext(profile, {
-      channel: 'chromium',
-      headless: true,
-      viewport: { width: 1080, height: 890 },
-      deviceScaleFactor: 1,
-      reducedMotion: 'reduce',
-      args: browserArgs,
-    });
-    results.browser = context.browser()?.version() || chromium.name();
-    page = context.pages()[0] || await context.newPage();
+    await harness.prepare();
+    const launched = await harness.launch();
+    context = launched.context;
+    page = launched.page;
+    results.browser = launched.browser;
     page.on('pageerror', error => results.errors.push(error.message));
-    await page.goto(served.url, { waitUntil: 'load' });
+    await page.goto(launched.url, { waitUntil: 'load' });
     await graphNode(page, 'logical-project/lpg-platform-core').waitFor({ state: 'visible', timeout: 30000 });
     assert.equal(await byId(page, 'overview-operational').count(), 0, 'fresh session opens Graph');
 
@@ -309,10 +234,7 @@ function assertRectClose(actual, expected, label) {
     process.exitCode = 1;
     if (page) await page.screenshot({ path: path.join(output, 'zoom-200-failure.png') }).catch(() => {});
   } finally {
-    await context?.close();
-    if (server) await new Promise(resolve => server.close(resolve));
-    await fs.rm(profile, { recursive: true, force: true });
-    await fs.rm(extension, { recursive: true, force: true });
+    await harness.close();
     await fs.mkdir(output, { recursive: true });
     await fs.writeFile(path.join(output, 'zoom-results.json'), JSON.stringify(results, null, 2));
     console.log(JSON.stringify(results, null, 2));

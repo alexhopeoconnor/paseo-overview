@@ -129,10 +129,10 @@ const ToolbarButton = forwardRef<View, ToolbarButtonProps>(function ToolbarButto
 });
 
 interface MenuChoiceProps {
-  theme: OverviewTheme; compact: boolean; testID: string; label: string; detail?: string;
+  theme: OverviewTheme; testID: string; label: string; detail?: string;
   selected?: boolean; checked?: boolean | "mixed"; role?: "menuitem" | "radio" | "checkbox"; onPress(): void;
 }
-function MenuChoice({ theme, compact, testID, label, detail, selected, checked, role = "menuitem", onPress }: MenuChoiceProps) {
+function MenuChoice({ theme, testID, label, detail, selected, checked, role = "menuitem", onPress }: MenuChoiceProps) {
   const [hover, setHover] = useState(false), [pressed, setPressed] = useState(false), [focused, setFocused] = useState(false);
   const emphasis = theme.selection ?? "#6264dc";
   const checkedRole = role === "radio" || role === "checkbox";
@@ -428,11 +428,11 @@ export function OverviewHeader({
   </View> : null;
 
   const hostRows = [
-    <MenuChoice key="all" theme={theme} compact={compact} testID="overview-host-option-all" label="All hosts"
+    <MenuChoice key="all" theme={theme} testID="overview-host-option-all" label="All hosts"
       role="radio" checked={!presentation.hostFilter} onPress={() => chooseHost(null)} />,
     ...hostChoices.map(choice => {
       const state = model.hosts.find(host => host.id === choice.id);
-      return <MenuChoice key={choice.id} theme={theme} compact={compact} testID={`overview-host-option-${choice.id}`}
+      return <MenuChoice key={choice.id} theme={theme} testID={`overview-host-option-${choice.id}`}
         label={choice.label} detail={state ? hostStatus(state, choice) : choice.status}
         role="radio" checked={presentation.hostFilter === choice.id} onPress={() => chooseHost(choice.id)} />;
     }),
@@ -443,21 +443,21 @@ export function OverviewHeader({
     for (const group of logicalGroups) {
       const members = filterRows.filter(choice => group.projectIds.includes(choice.key));
       if (!members.length) continue;
-      rows.push(<MenuChoice key={`group:${group.id}`} theme={theme} compact={compact}
+      rows.push(<MenuChoice key={`group:${group.id}`} theme={theme}
         testID={`overview-project-filter-group-${group.id}`}
         label={`Linked projects · ${[...new Set(members.map(member => member.label))].join(", ")}`} detail={`${group.hostIds.length} known ${group.hostIds.length === 1 ? "host" : "hosts"}`} role="checkbox"
         checked={filterAutomatic || group.projectIds.every(id => filterDraft.has(id)) ? true : group.projectIds.some(id => filterDraft.has(id)) ? "mixed" : false}
         onPress={() => toggleFilterGroup(group.projectIds)} />);
       for (const member of members) {
         grouped.add(member.key);
-        rows.push(<MenuChoice key={member.key} theme={theme} compact={compact}
+        rows.push(<MenuChoice key={member.key} theme={theme}
           testID={`overview-project-filter-option-${member.key}`}
           label={member.label} detail={member.detail} role="checkbox"
           checked={filterAutomatic || filterDraft.has(member.key)}
           onPress={() => toggleFilterChoice(member.key)} />);
       }
     }
-    for (const choice of filterRows) if (!grouped.has(choice.key)) rows.push(<MenuChoice key={choice.key} theme={theme} compact={compact}
+    for (const choice of filterRows) if (!grouped.has(choice.key)) rows.push(<MenuChoice key={choice.key} theme={theme}
       testID={`overview-project-filter-option-${choice.key}`}
       label={choice.label} detail={choice.detail} role="checkbox"
       checked={filterAutomatic || filterDraft.has(choice.key)}
@@ -502,7 +502,7 @@ export function OverviewHeader({
   </View>;
 
   const statusLabel = statusOptions.find(option => option.value === presentation.taskFilter)?.label ?? "All";
-  const statusRows = statusOptions.map(option => <MenuChoice key={option.value} theme={theme} compact={compact}
+  const statusRows = statusOptions.map(option => <MenuChoice key={option.value} theme={theme}
     testID={`overview-status-filter:${option.value}`} label={option.label} role="radio"
     checked={presentation.taskFilter === option.value} onPress={() => {
       onTaskFilter?.(option.value); closeMenu(true);

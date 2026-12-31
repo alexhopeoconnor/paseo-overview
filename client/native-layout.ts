@@ -8,7 +8,6 @@ import { collapseLabel, inactiveGroups, type CollapseOptions, type InactiveGroup
 import { agentRole, type AgentRole } from "./identity";
 import { nodeAppearance } from "./appearance";
 
-export const nativeUnassignedScope = (hostId: string): OverviewScope => ({ kind: "unassigned", id: unassignedScopeId(hostId) });
 export type NativeFocus = OverviewScope;
 export interface NativeRect { x: number; y: number; width: number; height: number }
 export interface NativeGraphNode {
@@ -51,31 +50,16 @@ export function nativeInitialScrollX(layout: NativeGraphLayout, viewport: number
   return Math.max(0, Math.min(layout.width - viewport, centre - viewport / 2));
 }
 
-export interface NativeLayoutInputs {
-  model: OverviewModel;
-  scope: NativeFocus;
-  width: number;
-  groups: GroupPreferences;
-  protectedIds: ReadonlySet<string>;
-  hostSignature: string;
-}
-
+/** React compares each entry by identity. Event-only updates keep the same graph arrays. */
 export function nativeLayoutInputs(
   model: OverviewModel, scope: NativeFocus, width: number, groups: GroupPreferences,
   protectedIds: ReadonlySet<string>,
-): NativeLayoutInputs {
-  return {
-    model, scope, width, groups, protectedIds,
-    hostSignature: model.hosts.map(host => `${host.id}\u0000${host.label}\u0000${host.connection}\u0000${host.freshness}\u0000${Object.values(host.readiness).join()}\u0000${host.error ?? ""}`).join("\u0001"),
-  };
-}
-
-export function sameNativeLayoutInputs(left: NativeLayoutInputs, right: NativeLayoutInputs): boolean {
-  return left.model.projects === right.model.projects && left.model.workspaces === right.model.workspaces
-    && left.model.nodes === right.model.nodes && left.model.edges === right.model.edges
-    && left.hostSignature === right.hostSignature && left.scope?.kind === right.scope?.kind
-    && left.scope?.id === right.scope?.id && left.width === right.width && left.groups === right.groups
-    && left.protectedIds === right.protectedIds;
+) {
+  const hosts = model.hosts.map(host => [
+    host.id, host.label, host.connection, host.freshness, Object.values(host.readiness).join(), host.error,
+  ].join("\u0000")).join("\u0001");
+  return [model.projects, model.workspaces, model.nodes, model.edges, hosts,
+    scope?.kind, scope?.id, groups, protectedIds, width] as const;
 }
 
 export function nativeSummary(node: NativeGraphNode, agents: ReadonlyMap<string, OverviewNode>): NativeSummary {

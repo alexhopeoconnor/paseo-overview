@@ -1,20 +1,8 @@
 'use strict';
 
-/**
- * Main-graph readability capture harness.
- *
- * Builds acceptance/graph-readability-entry.ts against an explicit source
- * snapshot (the clean baseline archive or a candidate checkout), mounts the
- * actual createOverviewRenderer with representativeOperationsFixture (319
- * agents, 3 hosts) and stressOperationsFixture (1,000 agents), then saves
- * snapshots and screenshots for 1075x838 and 1440x900 in quiet and current
- * activity states.
- *
- * This runner is intentionally capture-only until the candidate contract is
- * frozen. It validates harness health, not candidate thresholds.
- */
+// Capture both revisions with the same fixture. Threshold checks live in graph-interactions.cjs.
 const assert = require('node:assert/strict');
-const crypto = require('node:crypto');
+const { browserArgs, html, sha256File, round, buildGraph, settle } = require('./graph-harness.cjs');
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const path = require('node:path');
@@ -64,65 +52,6 @@ const viewports = (process.env.OVERVIEW_GRAPH_VIEWPORTS || '1075x838,1440x900')
     return { width: Number(match[1]), height: Number(match[2]) };
   });
 
-const browserArgs = ['--no-sandbox', '--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'];
-const html = '<!doctype html><html><meta name="viewport" content="width=device-width,initial-scale=1"><style>*{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;overflow:hidden;font-family:Arial,sans-serif;background:#f7f8fb}#graph{position:relative;width:100%;height:100%;overflow:hidden}</style><div id="graph"></div></html>';
-
-const sha256Buffer = buffer => crypto.createHash('sha256').update(buffer).digest('hex');
-const sha256File = file => sha256Buffer(fs.readFileSync(file));
-const round = (value, digits = 3) => typeof value === 'number' && Number.isFinite(value) ? Math.round(value * 10 ** digits) / 10 ** digits : value;
-
-function resolveSourceImport(target) {
-  for (const candidate of [target, `${target}.ts`, `${target}.tsx`, path.join(target, 'index.ts'), path.join(target, 'index.tsx')]) {
-    if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) return candidate;
-  }
-  return target;
-}
-
-async function buildBundle() {
-  const { build } = require('/fork/node_modules/esbuild');
-  await fsp.mkdir(output, { recursive: true });
-  const bundle = path.join(output, `graph-readability-${label}.js`);
-  const nodePaths = [
-    ...(process.env.OVERVIEW_GRAPH_NODE_PATHS ? process.env.OVERVIEW_GRAPH_NODE_PATHS.split(path.delimiter) : []),
-    '/plugin/node_modules',
-    path.join(sourceRoot, 'node_modules'),
-    '/fork/node_modules',
-  ].filter((value, index, list) => value && list.indexOf(value) === index);
-  await build({
-    entryPoints: [entry],
-    nodePaths,
-    plugins: [{
-      name: 'graph-readability-source-alias',
-      setup(builder) {
-        builder.onResolve({ filter: /^\.\.?\// }, args => {
-          if (path.resolve(args.importer) !== entry) return undefined;
-          const target = path.resolve(sourceRoot, 'acceptance', args.path);
-          const resolved = resolveSourceImport(target);
-          if (fs.existsSync(resolved)) return { path: resolved };
-          // New acceptance fixtures stay current while product imports bind to sourceRoot.
-          return { path: resolveSourceImport(path.resolve('/plugin/acceptance', args.path)) };
-        });
-      },
-    }],
-    bundle: true,
-    format: 'iife',
-    platform: 'browser',
-    target: 'es2020',
-    define: { global: 'globalThis' },
-    outfile: bundle,
-  });
-  return bundle;
-}
-
-const settleFrames = (page, count) => page.evaluate(n => new Promise(resolve => {
-  let seen = 0;
-  const tick = () => {
-    seen += 1;
-    if (seen >= n) resolve(); else requestAnimationFrame(tick);
-  };
-  requestAnimationFrame(tick);
-}), count);
-
 function sourceFileHashes() {
   const files = [
     'package.json',
@@ -137,7 +66,8 @@ function sourceFileHashes() {
     'client/scene/renderer.ts',
     'client/scene/overlay.ts',
     'client/scene/metrics.ts',
-    'client/scene/depth.ts',
+    'client/routing-scene.ts',
+    'client/scene/depth.ts', // Present only on the moving-depth baseline.
     'client/scene/elevation.ts',
     'client/scene/viewport.ts',
     'acceptance/operations-fixture.ts',
@@ -166,6 +96,7 @@ function sourceMetadata() {
     entry,
     entrySha256: fs.existsSync(entry) ? sha256File(entry) : null,
     runnerSha256: sha256File(__filename),
+    harnessSha256: sha256File(require.resolve('./graph-harness.cjs')),
     sourceFilesSha256: sourceFileHashes(),
     testFixtures: {
       operations: {
@@ -396,7 +327,7 @@ async function captureCase(browser, fixture, viewport, variant, bundle) {
       const api = window.overviewGraphReadability;
       return !!api && api.ready();
     }, null, { timeout: 180_000, polling: 'raf' });
-    await settleFrames(page, 3);
+    await settle(page, 3);
     const readyMs = Date.now() - mountStart;
     const browserInfo = await page.evaluate(() => ({
       userAgent: navigator.userAgent,
@@ -417,7 +348,7 @@ async function captureCase(browser, fixture, viewport, variant, bundle) {
     await page.waitForTimeout(activityWaitMs);
     await page.waitForFunction(({ before, minimum }) => window.overviewGraphReadability.frameCount() >= before + minimum,
       { before: framesBeforeActivity, minimum: 2 }, { timeout: 60_000, polling: 'raf' });
-    await settleFrames(page, 2);
+    await settle(page, 2);
     const activityElapsedWallMs = Date.now() - activityStart;
     const activity = await page.evaluate(() => window.overviewGraphReadability.snapshot('activity'));
     const activityScreenshot = path.join(output, `${fileBase}-activity.png`);
@@ -428,7 +359,6 @@ async function captureCase(browser, fixture, viewport, variant, bundle) {
     const telemetry = await page.evaluate(() => ({
       frames: window.overviewGraphReadability.frameCount(),
       errors: window.overviewGraphReadability.errors(),
-      capabilities: window.overviewGraphReadability.callRenderer('__probe__'),
     }));
     const delta = compareCaptures(quiet, activity);
     const snapshotDir = path.join(output, 'snapshots');
@@ -498,7 +428,7 @@ async function captureCase(browser, fixture, viewport, variant, bundle) {
   assert.ok(viewports.length > 0, 'At least one viewport is required');
   assert.ok(fixtureSpecs.length > 0, 'At least one fixture is required');
   assert.ok(variantSpecs.length > 0, 'At least one metrics variant is required');
-  const bundle = await buildBundle();
+  const bundle = await buildGraph({ sourceRoot, entry, output, name: `graph-readability-${label}.js` });
   const source = sourceMetadata();
   const { chromium } = require('/fork/node_modules/playwright');
   const playwrightPackage = JSON.parse(fs.readFileSync('/fork/node_modules/playwright/package.json', 'utf8'));

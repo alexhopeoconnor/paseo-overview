@@ -938,10 +938,6 @@ export class EnergyStreams {
     return (this.clock - stream.start) * stream.rate;
   }
 
-  private progressOf(stream: Stream): number {
-    return Math.max(0, Math.min(1, this.rawProgressOf(stream)));
-  }
-
   private trailFractionFor(route: Route, trailCss: number): number {
     return Math.max(0.015, Math.min(0.55, trailCss / route.pixels));
   }

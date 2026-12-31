@@ -28,7 +28,6 @@ export function AgentDetails({ model, node, theme, onClose, onOpenAgent }: Agent
   const workspace = model.workspaces.find(item => item.id === node.workspaceId && item.hostId === node.hostId);
   const project = model.projects.find(item => item.id === workspace?.projectDisplayId)
     ?? model.projects.find(item => item.hostId === node.hostId && item.projectId === workspace?.projectId);
-  const host = model.hosts.find(item => item.id === node.hostId);
   const activity = model.events.filter(event => event.nodeId === node.id && (event.preview || event.text)).slice(-2).reverse();
   const delegations = model.edges.filter(edge => edge.kind === "delegation" && (edge.source === node.id || edge.target === node.id));
   const communications = communicationReadout(model.recentCommunications ?? [], node.id);

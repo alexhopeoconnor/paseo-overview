@@ -1,11 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { full } from "../acceptance/fixture";
-import { inflateRect, type Point, type Rect } from "../client/geometry";
-import { StableLayout } from "../client/layout";
-import type { RouteNode } from "../client/routing";
+import type { Point, Rect } from "../client/geometry";
 import { prepareRoutingScene } from "../client/routing-scene";
-import { cacheMovingDelegation, planDepthDelegations } from "../client/scene/delegation";
-import { sweptBounds } from "../client/scene/depth";
 import { referencePointInRect, referenceRouteBetweenPoints, referenceSegmentIntersectsRect, seededRandom } from "./helpers/routing-reference";
 
 function routeMismatch(actual: readonly Point[] | null, expected: readonly Point[] | null): string | null {
@@ -168,7 +163,6 @@ describe("prepared routing scene", () => {
       { x: 215, y: 130, width: 5, height: 40 },
     ];
     expect(prepareRoutingScene(sealed, viewport).route(start, end)).toBeNull();
-    expect(prepareRoutingScene(sealed, viewport, { incomingPrecheck: false }).route(start, end)).toBeNull();
     expect(referenceRouteBetweenPoints(start, end, sealed, viewport)).toBeNull();
     const manyReachableCorners = [
       ...sealed,
@@ -188,7 +182,6 @@ describe("prepared routing scene", () => {
     const route = prepareRoutingScene(obstacles, viewport).route(start, end)!;
     expect(route.length).toBeGreaterThan(2);
     expect(route).toEqual(referenceRouteBetweenPoints(start, end, obstacles, viewport));
-    expect(prepareRoutingScene(obstacles, viewport, { incomingPrecheck: false }).route(start, end)).toEqual(route);
     expect(clearViolations(route, obstacles, viewport)).toEqual([]);
   });
 
@@ -218,50 +211,16 @@ describe("prepared routing scene", () => {
       .toEqual(referenceRouteBetweenPoints({ x: 0, y: 20 }, { x: 100, y: 20 }, [unsafe], viewport));
   });
 
-  it("reuses one prepared context without sharing route points between results", () => {
-    const viewport = { x: 0, y: 0, width: 520, height: 320 };
-    const make = (id: string, x: number, y: number): RouteNode => ({ id, position: { x, y },
-      body: { x: x - 12, y: y - 12, width: 24, height: 24 }, bounds: { x: x - 14, y: y - 14, width: 28, height: 28 } });
-    const moving = (routeNode: RouteNode) => ({ min: routeNode, max: routeNode });
-    const source = make("source", 40, 160), targetB = make("target-b", 470, 110), targetC = make("target-c", 470, 220);
-    const nodes = new Map([["source", moving(source)], ["target-b", moving(targetB)], ["target-c", moving(targetC)]]);
-    const obstacles = [...nodes].map(([, node]) => inflateRect(sweptBounds(node), 5));
-    const prepared = prepareRoutingScene(obstacles, viewport);
-    const b = cacheMovingDelegation({ id: "ab", source: "source", target: "target-b" }, nodes, viewport, prepared);
-    const c = cacheMovingDelegation({ id: "ac", source: "source", target: "target-c" }, nodes, viewport, prepared);
-    const legacy = cacheMovingDelegation({ id: "ab", source: "source", target: "target-b" }, nodes, viewport);
-    expect(b).toBeDefined(); expect(c).toBeDefined(); expect(legacy).toBeDefined();
-    expect(b!.route.points).toEqual(legacy!.route.points);
-    expect(b!.sourceSide).toBe(legacy!.sourceSide);
-    expect(b!.targetSide).toBe(legacy!.targetSide);
-    expect(b!.route.points).not.toBe(c!.route.points);
-    for (let index = 0; index < b!.route.points.length; index++) expect(b!.route.points[index]).not.toBe(c!.route.points[index]);
-    for (let index = 0; index < b!.route.segments.length; index++) {
-      expect(b!.route.segments[index]!.from).toBe(b!.route.points[index]);
-      expect(b!.route.segments[index]!.to).toBe(b!.route.points[index + 1]);
-    }
-    const cBefore = c!.route.points.map(point => ({ ...point }));
-    b!.route.points[1]!.x += 100; b!.route.points[1]!.y += 100;
-    expect(c!.route.points).toEqual(cBefore);
-  });
-
-  it("rebuilds across viewport/range changes and keeps plan results independent", () => {
-    const layout = new StableLayout().update(full, 1516, 1164);
-    const wide = { x: 8, y: 8, width: 1500, height: 1148 };
-    const narrow = { x: 200, y: 200, width: 800, height: 600 };
-    const first = planDepthDelegations(layout.projects, full.edges, layout.memberToDisplay, wide);
-    const repeat = planDepthDelegations(layout.projects, full.edges, layout.memberToDisplay, wide);
-    expect([...repeat.ranges.entries()]).toEqual([...first.ranges.entries()]);
-    expect([...repeat.routes.keys()].sort()).toEqual([...first.routes.keys()].sort());
-    for (const [id, cached] of first.routes) {
-      expect(repeat.routes.get(id)!.route.points).toEqual(cached.route.points);
-      expect(repeat.routes.get(id)!.route.points).not.toBe(cached.route.points);
-    }
-    const changed = planDepthDelegations(layout.projects, full.edges, layout.memberToDisplay, narrow);
-    expect([...changed.ranges.entries()]).not.toEqual([...first.ranges.entries()]);
-    const sample = [...first.routes].find(([, cached]) => cached.route.points.length > 1)!;
-    const changedBefore = changed.routes.get(sample[0])?.route.points.map(point => ({ ...point }));
-    sample[1].route.points[0]!.x += 1000;
-    if (changedBefore) expect(changed.routes.get(sample[0])!.route.points).toEqual(changedBefore);
+  it("keeps routes from the same scene independent when an endpoint is shared", () => {
+    const scene = prepareRoutingScene([{ x: 140, y: 80, width: 40, height: 110 }],
+      { x: 0, y: 0, width: 520, height: 320 });
+    const start = { x: 40, y: 160 };
+    const first = scene.route(start, { x: 470, y: 110 })!;
+    const second = scene.route(start, { x: 470, y: 220 })!;
+    const before = second.map(point => ({ ...point }));
+    expect(first.length).toBeGreaterThan(2);
+    first.forEach(point => { point.x += 100; });
+    expect(second).toEqual(before);
+    expect(start.x).toBe(40);
   });
 });

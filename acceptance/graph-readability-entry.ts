@@ -105,7 +105,6 @@ let focusHistory: Array<{ at: number; scope: OverviewScope }> = [];
 let selectHistory: Array<{ at: number; id: string | null }> = [];
 let backHistory: Array<{ at: number; from: OverviewScope; to: OverviewScope }> = [];
 let denseInfo: { workspaceId: string; addedAgentIds: string[]; addedCount: number } | null = null;
-let interactionLog: Array<{ at: number; kind: string; detail: Record<string, unknown> }> = [];
 
 function renderInput(refit: boolean) {
   return {
@@ -256,7 +255,6 @@ function mount(name: "representative" | "stress" | "dense" | "density", options?
   focusHistory = [];
   selectHistory = [];
   backHistory = [];
-  interactionLog = [];
   currentTheme = lightTheme;
   themeName = "light";
   appearance = { ...DEFAULT_APPEARANCE };
@@ -964,14 +962,7 @@ function resourceEvidence(nodes: any[]) {
 }
 
 function cameraCapabilities() {
-  const methods = renderer ? Object.keys(renderer as any).filter(key => typeof (renderer as any)[key] === "function").sort() : [];
-  const candidateMethods = ["getCamera", "setCamera", "cameraState", "zoomAt", "zoomBy", "panBy", "resetView", "fitAll", "navigate"];
-  const listed: Record<string, boolean> = {};
-  for (const method of candidateMethods) listed[method] = !!renderer && typeof (renderer as any)[method] === "function";
-  let camera: any = null;
-  if (renderer && typeof (renderer as any).getCamera === "function") {
-    try { camera = (renderer as any).getCamera(); } catch (error) { camera = { error: error instanceof Error ? error.message : String(error) }; }
-  }
+  const camera = renderer?.getCamera?.() ?? null;
   const controls = [...document.querySelectorAll<HTMLElement>("[data-overview-camera]")].map(element => ({
     action: element.getAttribute("data-overview-camera"),
     rect: rectOf(element),
@@ -979,8 +970,6 @@ function cameraCapabilities() {
     visible: visibleElement(element),
   }));
   return {
-    rendererMethods: methods,
-    candidateMethods: listed,
     camera,
     cameraControls: controls,
     cameraNote: camera === null
@@ -1069,7 +1058,7 @@ function alignmentEvidence() {
   if (!lastLayout) return null;
   const projects = lastLayout.projects as any[];
   const groups = sceneGroups();
-  const camera = renderer && typeof (renderer as any).getCamera === "function" ? (renderer as any).getCamera() : null;
+  const camera = renderer?.getCamera?.() ?? null;
   let maxSceneCameraError: number | null = null;
   let sceneCameraChecked = 0;
   if (camera && groups.length === projects.length) {
@@ -1266,7 +1255,6 @@ function snapshot(state = "snapshot") {
     backHistory: [...backHistory],
     denseWorkspace: denseInfo,
     denseWorkspaceEvidence: denseWorkspaceEvidence(),
-    interactionLog: [...interactionLog],
     layoutFootprints: layoutFootprintsEvidence(),
     alignment: alignmentEvidence(),
     tooltip: tooltipEvidence(),
@@ -1301,11 +1289,6 @@ const api = {
   snapshot,
   startActivity,
   setMotion,
-  motion: setMotion,
-  setAppearance(patch: Partial<OverviewAppearance>) {
-    appearance = { ...appearance, ...patch };
-    renderer?.setAppearance(appearance);
-  },
   theme(next: "light" | "dark") {
     themeName = next;
     currentTheme = next === "dark" ? darkTheme : lightTheme;
@@ -1317,30 +1300,7 @@ const api = {
     presentation = { ...presentation, scope };
     renderer?.setFocus(scope);
   },
-  selection(id: string | null) {
-    selectedId = id;
-    presentation = { ...presentation, selectedId: id };
-    renderer?.setSelection(id);
-  },
-  groups(entries: Array<[string, "expanded" | "collapsed"]>) {
-    presentation = { ...presentation, groups: new Map(entries) };
-    renderer?.setGroups(presentation.groups);
-  },
-  callRenderer(method: string, ...args: any[]) {
-    const target = renderer as any;
-    if (!target || typeof target[method] !== "function") return { ok: false, method, available: false };
-    try { return { ok: true, method, available: true, result: target[method](...args) }; }
-    catch (error) { return { ok: false, method, available: true, error: error instanceof Error ? error.message : String(error) }; }
-  },
-  navigate(action: "zoom-in" | "zoom-out" | "reset" | "fit-all") {
-    if (!renderer || typeof (renderer as any).navigate !== "function") return { ok: false, action, available: false };
-    try { (renderer as any).navigate(action); return { ok: true, action, available: true }; }
-    catch (error) { return { ok: false, action, available: true, error: error instanceof Error ? error.message : String(error) }; }
-  },
-  getCamera() {
-    if (!renderer || typeof (renderer as any).getCamera !== "function") return null;
-    try { return (renderer as any).getCamera(); } catch { return null; }
-  },
+  getCamera() { return renderer?.getCamera?.() ?? null; },
   state() {
     return {
       focusedScope,
@@ -1350,7 +1310,6 @@ const api = {
       selectHistory: [...selectHistory],
       backHistory: [...backHistory],
       denseWorkspace: denseInfo,
-      interactionLog: [...interactionLog],
     };
   },
   nodeInfo,
@@ -1358,11 +1317,6 @@ const api = {
   alignmentEvidence,
   tooltipEvidence,
   collapseControlsEvidence,
-  log(kind: string, detail: Record<string, unknown> = {}) {
-    interactionLog.push({ at: round(performance.now(), 2), kind, detail });
-  },
-  fixtureAnchors,
-  telemetry,
   frameCount() { return telemetry.frames; },
   errors() { return [...telemetry.errors]; },
   dispose: disposeRenderer,

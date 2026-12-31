@@ -1,15 +1,8 @@
 'use strict';
 
-/**
- * Actual-browser main-graph interaction acceptance for G07/G09/G10/G11.
- *
- * Mounts the ordinary main createOverviewRenderer (no input.scene, no cards
- * diversion) with representativeOperationsFixture and a harness dense-workspace
- * fixture, then drives real Chromium pointer, wheel, keyboard and media
- * interactions. Assertions fail on target misses; this is not capture-only.
- */
+// Drive real browser inputs against the main graph, including a crowded workspace.
 const assert = require('node:assert/strict');
-const crypto = require('node:crypto');
+const { browserArgs, html, sha256File, round, buildGraph, settle } = require('./graph-harness.cjs');
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const path = require('node:path');
@@ -19,55 +12,6 @@ const sourceRoot = process.env.OVERVIEW_GRAPH_SOURCE || '/plugin';
 const entry = path.resolve(process.env.OVERVIEW_GRAPH_ENTRY || '/plugin/acceptance/graph-readability-entry.ts');
 const baselineRoot = process.env.OVERVIEW_GRAPH_BASELINE || '/baseline';
 const viewport = { width: 1075, height: 838 };
-const browserArgs = ['--no-sandbox', '--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'];
-const html = '<!doctype html><html><meta name="viewport" content="width=device-width,initial-scale=1"><style>*{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;overflow:hidden;font-family:Arial,sans-serif;background:#f7f8fb}#graph{position:relative;width:100%;height:100%;overflow:hidden}</style><div id="graph"></div></html>';
-
-const sha256File = file => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
-const round = (value, digits = 3) => typeof value === 'number' && Number.isFinite(value) ? Math.round(value * 10 ** digits) / 10 ** digits : value;
-
-function resolveSourceImport(target) {
-  for (const candidate of [target, `${target}.ts`, `${target}.tsx`, path.join(target, 'index.ts'), path.join(target, 'index.tsx')]) {
-    if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) return candidate;
-  }
-  return target;
-}
-
-async function buildBundle() {
-  const { build } = require('/fork/node_modules/esbuild');
-  await fsp.mkdir(output, { recursive: true });
-  const bundle = path.join(output, 'graph-interactions.js');
-  await build({
-    entryPoints: [entry],
-    nodePaths: ['/plugin/node_modules', path.join(sourceRoot, 'node_modules'), '/fork/node_modules'].filter((value, index, all) => value && all.indexOf(value) === index),
-    plugins: [{
-      name: 'graph-interactions-source-alias',
-      setup(builder) {
-        builder.onResolve({ filter: /^\.\.?\// }, args => {
-          if (path.resolve(args.importer) !== entry) return undefined;
-          const sourceTarget = path.resolve(sourceRoot, 'acceptance', args.path);
-          const resolved = resolveSourceImport(sourceTarget);
-          if (fs.existsSync(resolved)) return { path: resolved };
-          // New test fixtures stay current while product imports bind to sourceRoot.
-          const fixtureTarget = path.resolve('/plugin/acceptance', args.path);
-          return { path: resolveSourceImport(fixtureTarget) };
-        });
-      },
-    }],
-    bundle: true,
-    format: 'iife',
-    platform: 'browser',
-    target: 'es2020',
-    define: { global: 'globalThis' },
-    outfile: bundle,
-  });
-  return bundle;
-}
-
-const settle = (page, frames = 3) => page.evaluate(count => new Promise(resolve => {
-  let seen = 0;
-  const tick = () => { seen += 1; if (seen >= count) resolve(); else requestAnimationFrame(tick); };
-  requestAnimationFrame(tick);
-}), frames);
 
 const snapshot = (page, state = 'snapshot') => page.evaluate(value => window.overviewGraphReadability.snapshot(value), state);
 const getCamera = page => page.evaluate(() => window.overviewGraphReadability.getCamera());
@@ -989,6 +933,7 @@ async function runDenseWorkspace(browser, bundle, errors, results) {
     entry,
     entrySha256: sha256File(entry),
     runnerSha256: sha256File(__filename),
+    harnessSha256: sha256File(require.resolve('./graph-harness.cjs')),
     testFixtures: {
       operations: { path: path.join(sourceRoot, 'acceptance/operations-fixture.ts'), sha256: sha256File(path.join(sourceRoot, 'acceptance/operations-fixture.ts')) },
       density: { path: '/plugin/acceptance/graph-density-fixture.ts', sha256: fs.existsSync('/plugin/acceptance/graph-density-fixture.ts') ? sha256File('/plugin/acceptance/graph-density-fixture.ts') : null },
@@ -1009,7 +954,7 @@ async function runDenseWorkspace(browser, bundle, errors, results) {
   };
   let browser;
   try {
-    const bundle = await buildBundle();
+    const bundle = await buildGraph({ sourceRoot, entry, output, name: 'graph-interactions.js' });
     results.bundle = { file: bundle, bytes: fs.statSync(bundle).size, sha256: sha256File(bundle) };
     const { chromium } = require('/fork/node_modules/playwright');
     browser = await chromium.launch({ headless: true, args: browserArgs });

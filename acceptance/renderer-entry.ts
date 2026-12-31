@@ -313,7 +313,6 @@ function addCommunicationFixture(senderId: string, recipientId: string, kind: Ov
   freshFitEvidence() {
     const builds = telemetry.layoutBuilds, displayed = new Map(displayedProjects);
     const engine = new StableLayout(createCollapseTextMeasure());
-    engine.setDepthReservation(0);
     const result = engine.update(deriveView(current, presentation.projectFilter).model, parent.clientWidth, parent.clientHeight, null,
       { framing: "fit", readable: true })
       .projects.map(project => ({ id: project.id, position: { ...project.position }, scale: project.scale, bounds: { ...project.bounds } }));

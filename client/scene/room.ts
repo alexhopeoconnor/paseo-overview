@@ -43,7 +43,7 @@ export class PerspectiveRoom implements RoomSurface {
   private maxWallV = 1;
   private disposed = false;
 
-  constructor(private readonly scene: THREE.Scene, private readonly projection: OverviewProjection, theme: OverviewTheme) {
+  constructor(scene: THREE.Scene, private readonly projection: OverviewProjection, theme: OverviewTheme) {
     this.field = new RoomField(projection);
     this.material = new THREE.ShaderMaterial({
       name: "paseo-overview-room",

@@ -53,7 +53,6 @@ export interface SceneLayout {
   memberToDisplay: ReadonlyMap<string, string>;
   width: number; height: number;
 }
-export function groupForNode(node: OverviewNode): string { return node.workspaceId ?? unassignedScopeId(node.hostId); }
 
 /** Parentage within a workspace; delegation never changes ownership. */
 export function parentMap(nodes: readonly OverviewNode[], rootId: string): Map<string, string> {
@@ -317,7 +316,7 @@ function subtract(free: readonly Rect[], used: Rect): Rect[] {
     !next.some((other, otherIndex) => otherIndex !== index && contains(other, rect) &&
       (other.width * other.height > rect.width * rect.height + 0.01 || otherIndex < index)));
 }
-function pack(projects: readonly ProjectLayout[], viewport: Rect, scale: number, reservation = 0): Map<string, Point> | null {
+function pack(projects: readonly ProjectLayout[], viewport: Rect, scale: number): Map<string, Point> | null {
   const orders = [
     (project: ProjectLayout) => Math.max(project.bounds.width, project.bounds.height),
     (project: ProjectLayout) => project.bounds.width * project.bounds.height,
@@ -325,30 +324,29 @@ function pack(projects: readonly ProjectLayout[], viewport: Rect, scale: number,
     (project: ProjectLayout) => project.bounds.width,
   ];
   for (const score of orders) {
-    const result = packOrder(projects, viewport, scale, score, reservation);
+    const result = packOrder(projects, viewport, scale, score);
     if (result) return result;
   }
   return null;
 }
-function packOrder(projects: readonly ProjectLayout[], viewport: Rect, scale: number, score: (project: ProjectLayout) => number, reservation: number): Map<string, Point> | null {
+function packOrder(projects: readonly ProjectLayout[], viewport: Rect, scale: number, score: (project: ProjectLayout) => number): Map<string, Point> | null {
   let free: Rect[] = [viewport];
   const positions = new Map<string, Point>();
   const gap = graphMetrics.projectGap;
   const ordered = [...projects].sort((a, b) => score(b) - score(a) || a.id.localeCompare(b.id));
   for (const project of ordered) {
-    const extraX = project.bounds.width * scale * reservation / 2, extraY = project.bounds.height * scale * reservation / 2;
-    const width = project.bounds.width * scale + extraX * 2 + gap, height = project.bounds.height * scale + extraY * 2 + gap;
+    const width = project.bounds.width * scale + gap, height = project.bounds.height * scale + gap;
     const candidates = free.filter(rect => rect.width >= width && rect.height >= height).sort((a, b) =>
       Math.min(a.width - width, a.height - height) - Math.min(b.width - width, b.height - height) || a.y - b.y || a.x - b.x);
     const selected = candidates[0];
     if (!selected) return null;
-    positions.set(project.id, { x: selected.x + gap / 2 + extraX - project.bounds.x * scale, y: selected.y + gap / 2 + extraY - project.bounds.y * scale });
+    positions.set(project.id, { x: selected.x + gap / 2 - project.bounds.x * scale, y: selected.y + gap / 2 - project.bounds.y * scale });
     free = subtract(free, { x: selected.x, y: selected.y, width, height });
   }
   const occupied = unionRects(projects.map(project => ({
-    x: positions.get(project.id)!.x + project.bounds.x * scale - project.bounds.width * scale * reservation / 2,
-    y: positions.get(project.id)!.y + project.bounds.y * scale - project.bounds.height * scale * reservation / 2,
-    width: project.bounds.width * scale * (1 + reservation), height: project.bounds.height * scale * (1 + reservation),
+    x: positions.get(project.id)!.x + project.bounds.x * scale,
+    y: positions.get(project.id)!.y + project.bounds.y * scale,
+    width: project.bounds.width * scale, height: project.bounds.height * scale,
   })));
   const offset = { x: viewport.x + (viewport.width - occupied.width) / 2 - occupied.x,
     y: viewport.y + (viewport.height - occupied.height) / 2 - occupied.y };
@@ -364,7 +362,7 @@ export function canvasNode(node: PositionedNode, project: ProjectLayout): Positi
 }
 
 /** Project and obstacle order are significant for tied corridor choices. */
-export function staticDelegations(projects: readonly ProjectLayout[], relationships: readonly OverviewEdge[],
+function staticDelegations(projects: readonly ProjectLayout[], relationships: readonly OverviewEdge[],
   memberToDisplay: ReadonlyMap<string, string>, viewport: Rect): RoutedEdge[] {
   if (!relationships.length) return [];
   const globalNodes = new Map(projects.flatMap(project => project.nodes.map(node => [node.id, canvasNode(node, project)] as const)));
@@ -382,8 +380,6 @@ export function staticDelegations(projects: readonly ProjectLayout[], relationsh
 /** Cached topology has no activity/status/icon inputs; initial loading can never freeze packing. */
 export interface LayoutUpdateOptions extends CollapseOptions {
   framing?: "preserve" | "fit";
-  /** Use the scene renderer's corridor bounds and canonical obstacle order. */
-  delegationViewport?: Rect;
   /** Pack at natural CSS sizes on a scrollable world, never shrink to fit. */
   readable?: boolean;
 }
@@ -392,19 +388,12 @@ export class StableLayout {
   private readonly geometry = new Map<string, { signature: string; value: LocalGeometry }>();
   private readonly fits = new Map<string, { scale: number; positions: Map<string, Point> }>();
   private readonly delegationGeometry = new Map<string, readonly RoutedEdge[]>();
-  private previous?: SceneLayout;
-  private reservation = 0;
-  private previousReservation = 0;
-
-  /** Reserve projected growth during packing, never in response to activity. */
-  setDepthReservation(value: number): void {
-    this.reservation = Math.max(0, Math.min(0.1, Number.isFinite(value) ? value : 0));
-  }
+  private previous?: Pick<SceneLayout, "projects" | "width" | "height">;
 
   constructor(private readonly measureCollapseText?: (text: string) => number) {}
 
   private fitKey(projects: readonly ProjectLayout[], viewport: Rect): string {
-    return JSON.stringify([viewport, this.reservation, projects.map(project => [project.id, project.bounds])]);
+    return JSON.stringify([viewport, projects.map(project => [project.id, project.bounds])]);
   }
 
   private projectLayouts(definitions: readonly ProjectDefinition[], geometry: Map<string, { signature: string; value: LocalGeometry }>): ProjectLayout[] {
@@ -428,20 +417,17 @@ export class StableLayout {
     return layouts;
   }
 
-  private fit(projects: readonly ProjectLayout[], viewport: Rect, minScale = 0.02): { scale: number; positions: Map<string, Point> } {
-    const signature = this.fitKey(projects, viewport);
-    const cached = this.fits.get(signature);
-    if (cached) return cached;
-    let scale = 1, positions = pack(projects, viewport, 1, this.reservation);
+  private fit(projects: readonly ProjectLayout[], viewport: Rect, signature: string, natural: Map<string, Point> | null) {
+    let scale = 1, positions = natural ?? pack(projects, viewport, 1);
     if (!positions) {
-      let low = minScale, high = 1;
+      let low = 0.02, high = 1;
       for (let attempt = 0; attempt < 20; attempt++) {
-        const middle = (low + high) / 2, candidate = pack(projects, viewport, middle, this.reservation);
+        const middle = (low + high) / 2, candidate = pack(projects, viewport, middle);
         if (candidate) low = middle; else high = middle;
       }
-      scale = low; positions = pack(projects, viewport, scale, this.reservation);
+      scale = low; positions = pack(projects, viewport, scale);
     }
-    if (!positions) throw new Error("This viewport is too small for the project graph. Use the simple view.");
+    if (!positions) throw new Error("This viewport is too small for the project graph. Use Cards.");
     const result = { scale, positions };
     this.fits.set(signature, result);
     if (this.fits.size > 32) this.fits.delete(this.fits.keys().next().value!);
@@ -456,34 +442,40 @@ export class StableLayout {
     const collapsed = definitions.map(project => collapseProject(project, model, options));
     const baseProjects = this.projectLayouts(collapsed.map(value => value.definition), this.geometry);
     const groups = collapsed.flatMap(value => value.groups);
+    let natural: Map<string, Point> | null = null;
     if (options.readable && baseProjects.length) {
       const area = baseProjects.reduce((sum, project) => sum + (project.bounds.width + graphMetrics.projectGap) * (project.bounds.height + graphMetrics.projectGap), 0);
       let worldWidth = Math.max(viewport.width, Math.sqrt(area * 1.4), ...baseProjects.map(project => project.bounds.width + graphMetrics.projectGap));
       let worldHeight = Math.max(viewport.height, area / worldWidth, ...baseProjects.map(project => project.bounds.height + graphMetrics.projectGap));
       for (let attempt = 0; attempt < 30; attempt++) {
         viewport = { x: padding, y: padding, width: worldWidth, height: worldHeight };
-        if (pack(baseProjects, viewport, 1, this.reservation)) break;
+        natural = pack(baseProjects, viewport, 1);
+        if (natural) break;
         if (worldWidth / worldHeight > 1.4) worldHeight *= 1.12; else worldWidth *= 1.12;
       }
     }
     let scale = 1, positions: Map<string, Point> | null = null;
     // Returning to a previously rendered topology restores its framing. A
     // collapsed branch must not inherit the reduced scale of its expanded tree.
-    const previousFit = this.fits.get(this.fitKey(baseProjects, viewport));
+    const signature = this.fitKey(baseProjects, viewport);
+    const previousFit = this.fits.get(signature);
     if (previousFit) { positions = previousFit.positions; scale = previousFit.scale; }
-    if (!positions && options.framing !== "fit" && this.previousReservation === this.reservation && this.previous?.width === width && this.previous.height === height && baseProjects.every(project => this.previous!.projects.some(old => old.id === project.id))) {
+    if (!positions && options.framing !== "fit" && this.previous?.width === width && this.previous.height === height && baseProjects.every(project => this.previous!.projects.some(old => old.id === project.id))) {
       const candidate = baseProjects.map(project => {
         const old = this.previous!.projects.find(item => item.id === project.id)!;
-        return { project, old, bounds: { x: old.position.x + project.bounds.x * old.scale - (project.bounds.width * old.scale * this.reservation + graphMetrics.projectGap) / 2,
-          y: old.position.y + project.bounds.y * old.scale - (project.bounds.height * old.scale * this.reservation + graphMetrics.projectGap) / 2,
-          width: project.bounds.width * old.scale * (1 + this.reservation) + graphMetrics.projectGap, height: project.bounds.height * old.scale * (1 + this.reservation) + graphMetrics.projectGap } };
+        const gap = graphMetrics.projectGap;
+        return { project, old, bounds: {
+          x: old.position.x + project.bounds.x * old.scale - gap / 2,
+          y: old.position.y + project.bounds.y * old.scale - gap / 2,
+          width: project.bounds.width * old.scale + gap, height: project.bounds.height * old.scale + gap,
+        } };
       });
       if (candidate.every(item => contains(viewport, item.bounds)) && candidate.every((item, index) => candidate.slice(index + 1).every(other => !rectsOverlap(item.bounds, other.bounds)))) {
         positions = new Map(candidate.map(item => [item.project.id, item.old.position])); scale = candidate[0]?.old.scale ?? 1;
       }
     }
     if (!positions) {
-      const fitted = this.fit(baseProjects, viewport, 0.02);
+      const fitted = this.fit(baseProjects, viewport, signature, natural);
       positions = fitted.positions; scale = fitted.scale;
     }
     for (const project of baseProjects) { project.position = positions.get(project.id)!; project.scale = scale; }
@@ -495,23 +487,19 @@ export class StableLayout {
     // Visibility routing is deliberately excluded from the event/status update path.
     // Fixed footprints make names/icons irrelevant; topology and final transforms
     // capture every endpoint and obstacle that can change the route geometry.
-    const routeViewport = options.delegationViewport ?? viewport;
-    const routeProjects = options.delegationViewport ? [...projects].sort((a, b) => a.id.localeCompare(b.id)) : projects;
     const delegationSignature = JSON.stringify([
-      routeViewport,
-      routeProjects.map(project => [project.id, project.position, project.scale, project.nodes.map(node =>
+      viewport,
+      projects.map(project => [project.id, project.position, project.scale, project.nodes.map(node =>
         [node.id, node.parentId, node.position, node.bounds, node.body, node.labelBounds, node.controlBounds])]),
       relationships.map(edge => [edge.id, memberToDisplay.get(edge.source) ?? edge.source, memberToDisplay.get(edge.target) ?? edge.target]),
     ]);
     const delegationEdges = this.delegationGeometry.get(delegationSignature)
-      ?? staticDelegations(routeProjects, relationships, memberToDisplay, routeViewport);
+      ?? staticDelegations(projects, relationships, memberToDisplay, viewport);
     this.delegationGeometry.delete(delegationSignature);
     this.delegationGeometry.set(delegationSignature, delegationEdges);
     if (this.delegationGeometry.size > 4) this.delegationGeometry.delete(this.delegationGeometry.keys().next().value!);
     const result = { projects, nodes, groups, ownershipEdges: projects.flatMap(project => [...project.edges]), delegationEdges, memberToDisplay, width, height };
-    this.previousReservation = this.reservation;
-    this.previous = { ...result, projects: baseProjects };
+    this.previous = { projects, width, height };
     return result;
   }
 }
-export { StableLayout as ProjectLayoutEngine };
