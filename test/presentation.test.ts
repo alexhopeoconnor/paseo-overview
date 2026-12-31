@@ -63,7 +63,7 @@ describe("shared Overview presentation", () => {
     const restored = recallPresentation("session-test");
     expect(restored).toEqual(state);
     expect(restored.groups).not.toBe(state.groups);
-    expect(Object.keys(restored).sort()).toEqual(["finderQuery", "groups", "history", "hostFilter", "mode", "motion", "pane", "projectFilter", "scope", "selectedId", "taskFilter"]);
+    expect(Object.keys(restored).sort()).toEqual(["groups", "history", "hostFilter", "mode", "motion", "projectFilter", "scope", "selectedId", "taskFilter"]);
     expect(recallPresentation("unrelated-test").groups.size).toBe(0);
   });
 
@@ -95,40 +95,38 @@ describe("shared Overview presentation", () => {
 });
 
 describe("operational navigation", () => {
-  it("returns from a finder jump with its filter, query and stable return anchor", () => {
+  it("returns from a workspace with its status filter and stable list anchor", () => {
     let state = reducePresentation(initialPresentation(), { type: "set-task-filter", filter: "working" });
-    state = reducePresentation(state, { type: "set-pane", pane: "context" });
-    state = reducePresentation(state, { type: "set-finder-query", query: "same name" });
     state = reducePresentation(state, { type: "navigate", scope: { kind: "workspace", id: "workspace" }, selectedId: "agent",
-      focusKey: "overview-find", listAnchor: { entityId: "agent-old", offsetPx: -8 } });
-    expect(state.pane).toBe("tasks");
+      focusKey: "overview-scope-workspace", listAnchor: { entityId: "agent-old", offsetPx: -8 } });
     state = reducePresentation(state, { type: "expand-group", id: "group" });
     state = reducePresentation(state, { type: "set-task-filter", filter: "errors" });
     state = reducePresentation(state, { type: "back" });
-    expect(state.scope).toBeNull(); expect(state.selectedId).toBeNull(); expect(state.pane).toBe("context");
-    expect(state.taskFilter).toBe("working"); expect(state.finderQuery).toBe("same name");
-    expect(state.restore).toEqual({ focusKey: "overview-find", listAnchor: { entityId: "agent-old", offsetPx: -8 } });
+    expect(state.scope).toBeNull(); expect(state.selectedId).toBeNull();
+    expect(state.taskFilter).toBe("working");
+    expect(state.restore).toEqual({ focusKey: "overview-scope-workspace", listAnchor: { entityId: "agent-old", offsetPx: -8 } });
     expect(state.groups.get("group")).toBe("expanded");
   });
-  it("preserves selection across status filters and view switches without changing observation", () => {
-    let state = reducePresentation(initialPresentation(), { type: "select", id: "agent" });
+  it("opens Graph by default and preserves scope, selection and history across representation changes", () => {
+    expect(initialPresentation().mode).toBe("spatial");
+    let state = reducePresentation(initialPresentation(), { type: "navigate", scope: { kind: "workspace", id: "workspace" }, selectedId: "agent" });
     state = reducePresentation(state, { type: "set-task-filter", filter: "errors" });
-    state = reducePresentation(state, { type: "set-mode", mode: "spatial",
-      listAnchor: { entityId: "agent", offsetPx: -24 } });
-    expect(state.selectedId).toBe("agent"); expect(state.taskFilter).toBe("errors");
+    const history = state.history;
+    state = reducePresentation(state, { type: "set-mode", mode: "overview" });
+    expect(state.scope?.id).toBe("workspace"); expect(state.selectedId).toBe("agent");
+    expect(state.taskFilter).toBe("errors"); expect(state.history).toBe(history);
     state = reducePresentation(state, { type: "back" });
-    expect(state.mode).toBe("overview"); expect(state.selectedId).toBe("agent");
-    expect(state.restore).toEqual({ focusKey: "overview-view-switch", listAnchor: { entityId: "agent", offsetPx: -24 } });
+    expect(state.mode).toBe("overview"); expect(state.scope).toBeNull(); expect(state.history).toHaveLength(0);
   });
-  it("bounds history and keeps keystrokes, selection and group expansion out of it", () => {
+  it("bounds history and keeps view switches, selection and group expansion out of it", () => {
     let state = initialPresentation();
     for (let index = 0; index < 35; index++) state = reducePresentation(state, { type: "navigate", scope: { kind: "workspace", id: `w${index}` } });
     expect(state.history).toHaveLength(20);
-    state = reducePresentation(state, { type: "set-finder-query", query: "typing" });
+    state = reducePresentation(state, { type: "set-mode", mode: "overview" });
     state = reducePresentation(state, { type: "select", id: "agent" });
     state = reducePresentation(state, { type: "expand-group", id: "group" });
     expect(state.history).toHaveLength(20);
-    expect(Object.keys(state.history[0]!.location).sort()).toEqual(["finderQuery", "hostFilter", "mode", "pane", "projectFilter", "scope", "selectedId", "taskFilter"]);
+    expect(Object.keys(state.history[0]!.location).sort()).toEqual(["hostFilter", "projectFilter", "scope", "selectedId", "taskFilter"]);
   });
   it("explicit host/project filtering clears return points that could silently widen the selection", () => {
     const state = reducePresentation(initialPresentation(), { type: "navigate", scope: { kind: "workspace", id: "workspace" } });
@@ -491,11 +489,11 @@ describe("perspective room and projection", () => {
     room.dispose();
   });
 
-  it("retains the existing muted light/dark grid palette independently of status colours", () => {
+  it("keeps the quieter light/dark grid palette independently of status colours", () => {
     const theme = (background: string): OverviewTheme => ({ ...gridTheme, background });
     expect(isDarkBackground("#121926")).toBe(true);
-    expect(gridPalette(theme("#121926"))).toMatchObject({ lineOpacity: 0.18, shade: "#010913", rim: "#7fb9dc" });
-    expect(gridPalette(theme("#f7f8fb"))).toMatchObject({ line: "#617f9b", lineOpacity: 0.12, highlightOpacity: 0.45 });
+    expect(gridPalette(theme("#121926"))).toMatchObject({ lineOpacity: 0.10, shade: "#010913", rim: "#7fb9dc" });
+    expect(gridPalette(theme("#f7f8fb"))).toMatchObject({ line: "#617f9b", lineOpacity: 0.065, highlightOpacity: 0.45 });
     expect(gridPalette(theme("#f7f8fb")).shade).not.toBe(gridTheme.working);
   });
 });

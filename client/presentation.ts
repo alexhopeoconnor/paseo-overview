@@ -13,13 +13,13 @@ const MAX_GROUP_PREFERENCES = 512;
 const MAX_HISTORY = 20;
 
 export function initialPresentation(): OverviewPresentation {
-  return { mode: "overview", pane: "tasks", taskFilter: "all", finderQuery: "", history: [],
+  return { mode: "spatial", taskFilter: "all", history: [],
     scope: null, selectedId: null, groups: new Map(), motion: true, hostFilter: null, projectFilter: null };
 }
 
 function location(state: OverviewPresentation): ViewLocation {
-  const { mode, pane, scope, selectedId, hostFilter, projectFilter, taskFilter, finderQuery } = state;
-  return { mode, pane, scope, selectedId, hostFilter, projectFilter, taskFilter, finderQuery };
+  const { scope, selectedId, hostFilter, projectFilter, taskFilter } = state;
+  return { scope, selectedId, hostFilter, projectFilter, taskFilter };
 }
 
 /** The graph a real node belongs to; group clicks reveal that graph before expanding. */
@@ -36,9 +36,7 @@ export function containingScope(node: { hostId?: string; workspaceId?: string | 
 }
 
 export function reducePresentation(state: OverviewPresentation, action: PresentationAction): OverviewPresentation {
-  if (action.type === "set-pane") return state.pane === action.pane ? state : { ...state, pane: action.pane };
   if (action.type === "set-task-filter") return state.taskFilter === action.filter ? state : { ...state, taskFilter: action.filter };
-  if (action.type === "set-finder-query") return state.finderQuery === action.query ? state : { ...state, finderQuery: action.query };
   if (action.type === "restored") return state.restore ? { ...state, restore: undefined } : state;
   if (action.type === "restore") return { ...state, restore: { focusKey: action.focusKey, listAnchor: action.listAnchor } };
   if (action.type === "back") {
@@ -48,19 +46,17 @@ export function reducePresentation(state: OverviewPresentation, action: Presenta
   }
   if (action.type === "set-mode") {
     if (state.mode === action.mode) return state;
-    return { ...state, mode: action.mode, restore: undefined,
-      history: [...state.history, { location: location(state), focusKey: action.focusKey ?? "overview-view-switch",
-        listAnchor: action.listAnchor }].slice(-MAX_HISTORY) };
+    // Representation is not navigation. Back keeps the currently chosen view.
+    return { ...state, mode: action.mode, restore: undefined };
   }
   if (action.type === "navigate") {
-    const mode = action.mode ?? state.mode;
     const selectedId = action.selectedId ?? null;
-    if (mode === state.mode && state.scope?.kind === action.scope?.kind && state.scope?.id === action.scope?.id && selectedId === state.selectedId) return state;
-    const pane = selectedId || !action.scope || action.scope.kind === "workspace" ? "tasks" : "context";
-    return { ...state, mode, pane, scope: action.scope, selectedId, restore: undefined,
+    if (state.scope?.kind === action.scope?.kind && state.scope?.id === action.scope?.id && selectedId === state.selectedId) return state;
+    return { ...state, scope: action.scope, selectedId, restore: undefined,
       history: [...state.history, { location: location(state), focusKey: action.focusKey ?? null,
         listAnchor: action.listAnchor }].slice(-MAX_HISTORY) };
   }
+
   if (action.type === "focus") {
     if (state.scope?.id === action.scope?.id && state.scope?.kind === action.scope?.kind && !state.selectedId) return state;
     return { ...state, scope: action.scope, selectedId: null };

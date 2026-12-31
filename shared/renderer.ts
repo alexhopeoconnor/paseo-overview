@@ -9,12 +9,12 @@ export interface OverviewRenderInput {
   view: ProjectView;
   /** Explicit filter/host changes fit the visible set once. */
   refit: boolean;
-  /** Optional drawn subset. Never used as catalogue authority or a project filter. */
-  scene?: OverviewModel;
 }
 
 export type OverviewFocus = OverviewScope;
 export interface AgentTarget { hostId: string; agentId: string }
+export interface GraphCamera { x: number; y: number; zoom: number }
+export type GraphViewAction = "zoom-in" | "zoom-out" | "reset" | "fit-all";
 
 export interface OverviewAnchor { x: number; y: number; width: number; height: number }
 export interface FloatingCardPositioner {
@@ -48,6 +48,8 @@ export interface OverviewMountOptions {
   theme: OverviewTheme;
   motion?: boolean;
   presentation?: OverviewPresentation;
+  camera?: GraphCamera;
+  cameraHistory?: ReadonlyMap<string, GraphCamera>;
   appearance?: OverviewAppearance;
   onSelect(nodeId: string | null): void;
   onFocus(target: OverviewFocus): void;
@@ -60,6 +62,10 @@ export interface OverviewMountOptions {
 }
 
 export interface OverviewRenderer {
+  /** Explicit camera actions never change selection, filters or observation. */
+  navigate?(action: GraphViewAction): void;
+  getCamera?(): GraphCamera;
+  getCameraHistory?(): ReadonlyMap<string, GraphCamera>;
   update(input: OverviewRenderInput): void;
   updateTheme(theme: OverviewTheme): void;
   setAppearance(appearance: OverviewAppearance): void;

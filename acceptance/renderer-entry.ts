@@ -6,7 +6,6 @@ import type { OverviewScope, PresentationAction } from "../shared/presentation";
 import { addEdges, darkTheme, fixtureHost, full, icon, lightTheme, managed, multiHostFixture, projects, workspaces } from "./fixture";
 import { Scene, type Camera, type WebGLRenderer, type Mesh, type ShaderMaterial } from "three";
 import { DEFAULT_APPEARANCE, type OverviewAppearance } from "../shared/settings";
-import { appearancePolicy } from "../client/appearance-policy";
 import { ProceduralAmbientGrid } from "../client/scene/ambient";
 import { EnergyStreams } from "../client/scene/streams";
 import type { ProjectSpatialPresentation, StreamArrival } from "../client/scene/spatial";
@@ -314,8 +313,9 @@ function addCommunicationFixture(senderId: string, recipientId: string, kind: Ov
   freshFitEvidence() {
     const builds = telemetry.layoutBuilds, displayed = new Map(displayedProjects);
     const engine = new StableLayout(createCollapseTextMeasure());
-    engine.setDepthReservation(0.1 * appearancePolicy(appearance).depthStrength);
-    const result = engine.update(deriveView(current, presentation.projectFilter).model, parent.clientWidth, parent.clientHeight)
+    engine.setDepthReservation(0);
+    const result = engine.update(deriveView(current, presentation.projectFilter).model, parent.clientWidth, parent.clientHeight, null,
+      { framing: "fit", readable: true })
       .projects.map(project => ({ id: project.id, position: { ...project.position }, scale: project.scale, bounds: { ...project.bounds } }));
     telemetry.layoutBuilds = builds;
     displayedProjects.clear();

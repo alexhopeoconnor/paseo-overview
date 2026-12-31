@@ -7,17 +7,19 @@ A read-only view of project, workspace and agent activity, contributed as a sepa
 **Overview** page in Paseo. The existing workspace, chat and editor surfaces keep
 their normal behaviour.
 
-**Overview** defaults to readable logical-project cards and a named task list.
-State filters affect the task list while project context stays visible. **Find**
-searches project aliases, workspaces and agents within the selected catalogue;
-project/workspace navigation changes semantic scope. Inspecting a result preserves
-unread state and offers the correct-host chat destination. **Spatial** retains the
-existing activity map and saved appearance as an alternate view. See
+**Overview** opens on a fresh session in **Graph**, the readable activity map of
+logical projects, host-labelled workspaces, managed agents and provider-native
+subagents. **Graph** and **Cards** are adjacent toolbar controls with a visible,
+accessible selected state; switching keeps scope, selection and graph camera, adds no Back
+history step and is remembered only in the client session. **Cards** is the
+secondary full-width project and workspace view with its own **Status** filter and
+agent inspector. Inspecting or opening a result preserves unread state and offers
+the correct-host chat destination. Overview adds no plugin search surface or
+keyboard shortcut; Paseo's own search and shortcuts remain available. See
 [the interaction guide](OVERVIEW.md) for navigation, coverage and keyboard behavior.
 
-The following graph descriptions apply to Spatial. Operational text uses ordinary
-layout rather than scene scaling. Compact panels give Tasks and project context the available height instead of splitting a small viewport. New mode/filter/panel/history choices are client-session
-presentation only, with a bounded 20-entry return history and no settings migration.
+New representation, filter and history choices are client-session presentation
+only, with a bounded 20-entry return history and no settings migration.
 
 **All hosts** and **All projects** are the defaults. The host selector chooses
 all configured hosts or one host. The project selector is a separate multi-select
@@ -61,38 +63,59 @@ Offline projects retain their known state. An explicit selection that is no
 longer available stays identified in the picker until removed or Show all is
 chosen; it never silently becomes All projects.
 
-Applying a changed filter returns to the overview of that selected set. An agent
+Applying a changed project filter returns to the selected set's view. An agent
 selection is retained if still visible, and group expansion preferences survive.
-Focus is independent: clicking a displayed graph still brings it forward, and
-Back restores explicit navigation history; Fleet and the project breadcrumb navigate directly to ancestors. Changing
-the host selection resets the project filter to All projects for those hosts.
-These choices belong to the current client session, not the host-shared appearance
-settings.
+Switching Graph and Cards preserves scope, selection and graph camera without adding
+history. Focus is independent: clicking a displayed graph item or a Cards
+project/workspace brings it forward, and **Back** restores the previous location,
+filters, focus and camera. **Projects** and the project breadcrumb navigate directly
+to ancestors. Changing the host selection resets the project filter to All projects
+for those hosts. These choices belong to the current client session, not the
+host-shared appearance settings.
 
-Each ungrouped project uses its own icon and name. Its workspaces,
-managed agents and known provider-native subagents branch beneath it. Membership
-follows Paseo IDs, not directory nesting or project names. Ownership routes avoid
-unrelated nodes and labels. Overview draws a dashed parent-delegation link across
-workspaces, hosts or projects when both endpoints are visible and it can route
-around intervening nodes and labels. See the [graph key](OVERVIEW.md) for the visual meanings.
-Activity produces bounded heartbeats, travelling pulses and short-lived text bubbles.
+Each ungrouped project uses its own icon and name. Its workspaces, managed agents
+and known provider-native subagents branch beneath it. Membership follows Paseo IDs,
+not directory nesting or project names. Ownership routes avoid unrelated nodes and
+labels. Overview draws a dashed parent-delegation link across workspaces, hosts or
+projects when both endpoints are visible and it can route around intervening nodes
+and labels. See the [graph key](OVERVIEW.md) for the visual meanings. Activity
+produces bounded heartbeats, travelling pulses and short-lived text bubbles.
 
-Click a project or workspace to bring its graph or branch forward. Each agent's
-animal emoji is its node, assigned consistently from its host-qualified ID.
-Workspace-level agents use rounded tiles; subordinate agents use smaller diamond
-backings. Their identity stays the same when their title or status changes.
-A delegated agent stays in its owning workspace even when there is no clear path for its link.
+Graph packs natural-size content on a readable world that can extend beyond the
+viewport; offscreen nodes remain reachable and represented. **Reset** restores
+readable framing at zoom 100% (around the focused scope, or the busiest project at
+all projects), while **Fit all** is an explicit schematic view that brings every
+selected project root inside the viewport. Zoom in, zoom out, Reset and Fit all
+controls have 44-pixel targets and keyboard operation. Plain wheel zooms around the
+pointer; drag or horizontal/Shift-wheel pans. Ctrl/Cmd-wheel and browser pinch zoom
+pass through to the browser, distinct from graph zoom. Extreme panning is clamped
+only enough to keep the graph recoverable.
 
-Selecting an agent opens a compact floating details card without resizing the
-graph. Its node, ancestors and ownership path receive a blue selection treatment,
-separate from green working activity. Hover or keyboard focus previews the path;
-arrow keys move between parents, children and siblings. Escape or a background
-click closes details first; another follows the same Back history as the header. The graph has no
-wheel zoom or orbit controls; browser zoom remains available.
+Click a project or workspace to bring its branch forward while surrounding projects
+remain context; a workspace focuses its children. Each agent's animal emoji is its
+node, assigned consistently from its host-qualified ID. Workspace-level agents use
+rounded tiles; subordinate agents use smaller diamond backings. Their identity stays
+the same when their title or status changes. A delegated agent stays in its owning
+workspace even when there is no clear path for its link.
 
-Confirmed removals re-fit the graph when visible packing changes, retaining
-surviving focus, selection, filters and expanded groups. A partial refresh,
-disconnection or unloaded native roster does not imply an archive.
+Selecting an agent opens a compact floating details card without resizing the graph
+or moving the camera. Its node, ancestors and ownership path receive a blue selection
+treatment, separate from green working activity. Hover or keyboard focus previews the
+path; keyboard focus and arrow keys move between parents, children and siblings and
+pan the camera to reveal an offscreen node without scrolling a second coordinate
+system. Icons, labels and hit targets keep readable natural sizes; primary
+project/workspace labels stay visible while agent names appear on hover or keyboard focus. Cards shows named agent rows
+inside the selected workspace. Escape closes details first and returns focus to the
+originating node; another Escape follows Back history. Project/workspace focus
+retains the pre-focus camera, expansion state, selected identity and keyboard origin;
+Back restores that camera and view. Selection and repeated status publications never
+refit the camera.
+
+Confirmed archives reconcile remaining packing in place without automatically
+enlarging or refitting the camera. The renderer canvas, current readable zoom,
+surviving identity and selection, focus, filters and expanded groups remain, and
+workspace Undo restores the archived work. A partial refresh, disconnection or
+unloaded native roster does not imply an archive.
 
 Archive progress is presented separately from the agent's runtime status:
 **Archiving**, **Archive incomplete · children pending**, or **Archive unresolved**.
@@ -138,9 +161,10 @@ An ordinary event from a folded member can be shown on the group without
 expanding it or replanning unchanged geometry. Source identity and communication
 endpoints stay with the real agents. Project filters suppress activity from
 excluded projects. Opening a large catalogue or expanding a branch still runs
-synchronous routing. Matched Firefox fixture measurements show shorter stalls
-with the routing changes described below. Performance on the deployed graph and
-the reported graph-wide green flash still need verification on the affected PC.
+synchronous routing. Historical Firefox fixture measurements of the routing
+changes predate the current camera and branch layout; use the current matched
+main-Graph benchmark for this candidate. Hardware performance and the reported
+graph-wide green flash still need verification on the affected PC.
 
 Fresh observed events produce bounded light trails along ownership connections.
 Their arrival highlights each ancestor once. A quiet heartbeat also indicates
@@ -170,32 +194,34 @@ A few decorative streams also cross the room without a cloud destination. These
 are visual summaries and decoration, not byte counters. They never add activity
 scores or replay missed events. Selected quiet and empty projects remain visible.
 
-The graph and room share one resolved depth projection. Recent owned activity
-brings a graph forward while quieter neighbours recede modestly. Packing reserves
-space for growth; viewport edges, readable text and delegation corridors can
-reduce its range. Centres stay fixed, and hover or inspection holds movement.
-Project/workspace focus is explicit and still works when automatic depth is off.
+The graph and room share one resolved camera transform. Activity is shown only in
+status pips, outlines, halos, pulses, trails, bubbles and contrast: it never expands
+clusters, moves node centres, changes connector lengths or alters the camera.
+Depth is an explicit focus/context cue; the room stays subtle behind the graph, and
+clouds, feeds, labels, routes and inspection anchors share the final transform.
 Selection, ownership links, labels and attention badges stay in the foreground.
 
-In **Spatial**, use **Appearance** for quick theme/background choices and
-**Pause**/**Resume** to freeze or resume animation. In readable **Overview**,
-those graph-toolbar controls are omitted while **Fullscreen** remains available
-on supported browsers; open **Settings → Plugins → Overview → Appearance** for
-theme choices and the full controls:
+In **Graph**, use **Appearance** for quick theme/background choices and
+**Pause**/**Resume** to freeze or resume animation. **Cards** omits those quick
+graph-toolbar controls while **Fullscreen** remains available on supported browsers;
+open **Settings → Plugins → Overview → Appearance** for theme choices and the full
+controls in either view:
 
 - **Theme:** Follow Paseo, Light or Dark. The override affects Overview only;
   Follow Paseo uses the application's effective theme, including custom themes.
 - **Background:** Animated, Static or Off. Turning it off leaves graph activity
   animations available.
-- **Depth:** Off, Subtle, Balanced or Strong, always within safe geometric limits.
-- **Response:** Relaxed, Balanced or Responsive activity-depth changes.
+- **Depth:** Off, Subtle, Balanced or Strong. Controls foreground/background contrast
+  for explicit project/workspace focus; graph spacing and capacity stay fixed.
+- **Response:** Relaxed, Balanced or Responsive. Controls how quickly focus depth
+  changes; activity never stretches the graph.
 - **Background speed:** Slow, Normal or Fast without changing observed activity.
 
 These appearance preferences are saved on the host where Overview is installed
 and shared by its clients. Filtering to another host does not change the settings
-owner. They update the existing view without losing focus, selection or group choices.
-The phone graph uses the theme and compact controls; the spatial background and
-its speed/depth settings apply to the browser graph.
+owner. They update the existing view without losing focus, selection, camera or
+group choices. The phone graph uses the theme and compact controls; the browser
+background and its speed/depth settings apply to the browser graph.
 
 The current Paseo host remounts screen contents when its application/system theme
 changes. Overview restores presentation choices, but icons and subagent rosters
@@ -210,15 +236,16 @@ frozen cloud while other hosts continue; returning does not replay missed feeds.
 navigation can still redraw. Background rendering shares the graph's WebGL
 renderer and fails independently, leaving the graph usable if a shader fails.
 
-Phones also open in the readable project-summary and task view; switching to
-**Spatial** opens the touch graph of collapsed logical-project and ungrouped
-project roots with live icons and activity halos. Tap a project to see its
-workspaces, then a workspace to reveal its connected branches. The header
-follows the current scope, with Back navigation and scoped counts. Agent
-identity, selection and explicit inactive groups match desktop; details open in
-the host modal. The native graph uses React Native views and animation, without
-WebGL or speech bubbles. The same touch graph is available in Spatial if browser
-graphics are unavailable. **Pause**/**Resume**, backgrounding and reduced-motion
+Phones open on **Graph** using the native touch graph of collapsed logical-project
+and ungrouped project roots with live icons and activity halos. The native graph
+uses React Native views and scrolling, without WebGL or speech bubbles; tap a
+project to see its workspaces, then a workspace to reveal its connected branches.
+The header follows the current scope, with **Back**, scope counts and the same
+direct **Graph**/**Cards** controls. Agent identity, selection and explicit inactive
+groups match desktop; details open in the host modal. **Cards** uses the same
+full-width project grid, host-grouped workspace cards, agent rows, **Status**
+dropdown and read-only inspector as the browser. Switching views preserves scope
+and selection and adds no history. Pause/Resume, backgrounding and reduced-motion
 preferences stop animations while status remains readable.
 
 ## Observation and coverage
@@ -295,15 +322,15 @@ multi-host graph. Directory, roster, icon and freshness signals invalidate those
 caches. The renderer uses the complete catalogue for lifecycle reconciliation and
 the filtered view for geometry, counts and visible effects. Changed content and
 geometry are handled separately; unchanged labels, badges and ARIA text avoid
-DOM writes. A filter Apply requests one explicit fit while ordinary updates
-preserve stable placement.
+DOM writes. Ordinary activity, heartbeat and status publications preserve layout,
+node centres, connector lengths, routes and camera. Host/project filter changes
+request one readable refit; membership, group expansion, focus and resize reconcile
+layout only when their inputs change.
 
 Static delegation routes are reused when the endpoints, obstacle geometry and
-viewport match. Automatic depth planning runs only with depth enabled and
-repeats its corridor search when the permitted movement ranges change. Route
-searches use an existing clear path to bound further work while retaining the
-original deterministic route choices. Ordinary collapsed-member events and
-equivalent nested status records preserve layout and delegation caches.
+viewport match. Route searches use an existing clear path to bound further work
+while retaining the original deterministic route choices. Ordinary collapsed-member
+events and equivalent nested status records preserve layout and delegation caches.
 
 The matched Firefox fixture comparison covers the same graph content and
 settings before and after these changes. Full graph updates fell from 1,710 ms
@@ -324,8 +351,9 @@ committed transform.
 Source verification checks all three TypeScript configurations against the
 locked `@getpaseo/plugin` `0.16.1` SDK; unit tests use that same pin. Prepared
 0.23.0 fork tooling supplies the source compiler/Hermes check. Exact packaged
-0.22.4-workstation.1 interoperability is a separate acceptance gate; neither
-source tooling nor manifest admission implies that a newer host is installed.
+`0.23.0-workstation.1` interoperability is the candidate acceptance gate; earlier
+`0.22.4-workstation.1` packaged evidence is historical. Neither source tooling nor
+manifest admission implies that the candidate package has passed acceptance.
 
 The manifest admits the exact stable cores `0.17.6`, `0.19.0`, `0.21.1`,
 `0.21.2`, `0.21.5`, `0.22.4` and `0.23.0`, so a `0.23.0-workstation.N` host is admitted
@@ -348,7 +376,7 @@ are used when present. Older hosts omit them; Overview keeps those values
 unknown rather than inventing archive, background or message state.
 
 Grouping reads the existing borrowed `paseo.projects.list({ sync: {} })` result
-and `project.update` subscription. The workstation.6 client forwards the full
+and `project.update` subscription. The 0.23.0 workstation client forwards the full
 project descriptor, including optional grouping metadata. Explicit `null` is
 known ungrouped; omitted metadata is **grouping unknown** in the picker. The
 borrowed API does not expose the daemon's grouping capability or a global group
@@ -356,8 +384,8 @@ roster. Therefore Overview cannot distinguish an unsupported host from one whose
 metadata is unknown, or invent groups with no known project records. A minimal
 future host addition would expose a read-only `groupingSupported?: boolean` in
 the project-list response (including empty lists), preserved by the borrowed
-client API. No host change is required for grouped rendering on workstation.6;
-no host source was changed for this implementation.
+client API. No host change is required for grouped rendering on 0.23.0; no host
+source was changed for this implementation.
 
 The broad manifest SDK requirement does not assert that an unmodified stock
 host provides these additions. The managed deployment lock records exact tested
@@ -378,15 +406,21 @@ swaps: exactly one event and timeline observation may remain, the passive roster
 and `projects.getIcon` bytes must come from the current host client, and an icon
 revision must replace the cached bytes. Real host removal must release those
 subscriptions and must not replay the old host. The exact packaged-plugin runner
-remains `acceptance/packaged.cjs`; the 0.14.0 candidate targets the retained exact
-`0.22.4-workstation.1` package and uses `required` for chat previews, client approval
-and predecessor rollback. Source verification does not replace this packaged-host
-acceptance. The installed Overview 0.13.2 payload is the current rollback input;
-future host upgrades need their own exact package/plugin validation.
+remains `acceptance/packaged.cjs`; the 0.15.0 candidate targets the retained exact
+`0.23.0-workstation.1` package (`af94cc174739cb2bf391bd2193e4beaf50d5374715439f2ecc9be0ddb449675c.deb`,
+SHA256 `af94cc174739cb2bf391bd2193e4beaf50d5374715439f2ecc9be0ddb449675c`),
+with the installed 0.14.0 payload as its direct rollback predecessor and
+`required` chat previews, client approval and rollback. Source verification does
+not replace this packaged-host acceptance, and the target package is not claimed
+accepted until that exact run completes.
 
-Historical rollback: to roll back Overview 0.13.1 on workstation.6, select the retained 0.13.0
-payload on that same host version. Keep 0.12.9 for earlier recovery. The older 0.12.8 payload belongs to the
-0.21.2 host rollback. Verify the exact package and plugin pair before switching.
+The installed 0.14.0 payload (artifact
+`1d3613e78f670a059727eb55739c3f116b690370176a20fea54b05ec0e854d53`) is the direct
+rollback input; the 0.13.2 payload is historical recovery material. Historical
+rollback: to roll back Overview 0.13.1 on workstation.6, select the retained 0.13.0
+payload on that same host version. Keep 0.12.9 for earlier recovery. The older
+0.12.8 payload belongs to the 0.21.2 host rollback. Verify the exact package and
+plugin pair before switching.
 
 ## Installation
 
@@ -400,22 +434,23 @@ No private infrastructure repository or shared artifact registry is required.
 
 ## Development and packaging
 
-Three.js, D3 hierarchy and Floating UI DOM are locked production dependencies. Paseo's
-existing compiler bundles them; the host supplies React, React Native, Zod and
-the plugin SDK. The browser renderer loads behind a platform guard. There is no
-separate website, renderer build step or native companion.
+Three.js and Floating UI DOM are locked production dependencies. Paseo's existing
+compiler bundles them; the host supplies React, React Native, Zod and the plugin
+SDK. The browser renderer loads behind a platform guard. There is no separate
+website, renderer build step or native companion.
 
 Run `npm ci --ignore-scripts`, `npm run typecheck` and `npm test` in the reviewed
 plugin Docker builder. The TypeScript configurations separately check the
 cross-platform screen, browser-only scene and server handlers. The tests cover
 ownership, passive host reads, snapshot races, icon revisions, activity bounds,
 empty-to-populated loading, suspension, stable identity, explicit grouping,
-operational projection, search/finder ranking, contrast adjustment, scoped
-workspace views, representative 319/1,000-agent fixtures,
-branch layout, routed geometry, preview assembly, fullscreen ownership, bounded
-depth, once-only pulse/feed arrivals, persisted appearance, multi-host isolation,
-archive/background presentation, structured communication dedup and room
-projection. Activity and icon updates preserve packed positions.
+operational projection, contrast adjustment, camera math, graph readability and
+stable activity geometry, Graph/Cards presentation and host-search non-interception,
+representative 319/1,000-agent and 354-node density fixtures, branch layout,
+routed geometry, preview assembly, fullscreen ownership, once-only pulse/feed
+arrivals, persisted appearance, multi-host isolation, archive/background
+presentation, structured communication dedup and room projection. Activity and
+icon updates preserve packed positions, connector lengths and camera.
 Heartbeat-only frames reuse node presentation, routes and activity aggregation;
 unchanged overlay properties are not rewritten. Cloud particle motion runs in
 GPU shaders from cached offsets and per-project state. Cloud targets, clock
@@ -423,12 +458,13 @@ advancement and arrivals are combined before drawing, with at most one room-fiel
 calculation per render. Particle phase alone does not rebuild the field; its
 working buffers and unchanged inputs are retained.
 
-Automatic depth continues simulating smoothly, but changes smaller than 0.2 CSS
-pixels at the graph's bounds accumulate before being displayed. Graph geometry,
-HTML nodes, anchors, cloud projection and route endpoints share that displayed
-transform. Only moved projects refresh their screen geometry and routes;
-selection and explicit navigation remain immediate. Background-only frames reuse
-the field without layout or route work. Structural changes may expand an affected branch.
+Depth elevation eases foreground/background contrast only; it never feeds layout,
+node positions, connector lengths or the camera. During explicit layout structure
+changes, subpixel movement below 0.2 CSS pixels accumulates before a displayed
+transform commits. Graph geometry, HTML nodes, anchors, cloud projection and route
+endpoints share that resolved camera transform. Only moved projects and routes
+refresh; selection and explicit navigation remain immediate, and background-only
+frames reuse the field without layout or route work.
 
 An optional managed workstation installation uses lock schema 5 and recipe 1: signed source,
 pinned Docker inputs, normal production dependencies and exact host validation.
@@ -452,10 +488,10 @@ is found; browser-only rendering changes do not add an unrelated device gate.
 
 ## Source layout
 
-- `index.client.tsx`, `client/screen.tsx`, `client/native.tsx`: contributed UI, default readable overview wiring and Spatial/native switching.
-- `client/header.tsx`, `agent-details.tsx`, `shared/presentation.ts`, `client/presentation.ts`, `client/scene/navigation.ts`: toolbar, agent details, session navigation/history and keyboard focus/anchor restoration.
-- `client/operations.ts`, `client/search.ts`, `client/operational-view.tsx`, `client/finder.tsx`, `client/inspector.tsx`, `client/readable-theme.ts`: readable fleet/project/workspace surfaces, status filtering, catalogue search, contrast adjustments and read-only inspector.
-- `client/focus-view.ts`, `shared/renderer.ts`: scoped workspace relationship projection (diagram cap above 60 agents) and renderer contracts.
+- `index.client.tsx`, `client/screen.tsx`, `client/native.tsx`: contributed UI, graph-first default, direct Graph/Cards switching and native touch graph.
+- `client/header.tsx`, `agent-details.tsx`, `shared/presentation.ts`, `client/presentation.ts`, `client/scene/navigation.ts`: toolbar controls, Cards status menu, agent details, session navigation/history and keyboard focus/anchor restoration.
+- `client/operations.ts`, `client/operational-view.tsx`, `client/inspector.tsx`, `client/readable-theme.ts`: full-width Cards, host-grouped workspaces, scoped status filtering, contrast adjustments and read-only inspector.
+- `client/scene/viewport.ts`, `client/scene/presentation-transform.ts`, `client/scene/elevation.ts`, `shared/renderer.ts`: camera transforms/actions, stable presentation transforms, focus-contrast elevation and renderer contracts.
 - `client/logical-projects.ts`, `client/project-filter.ts`, `client/appearance-policy.ts`: logical-root grouping, multi-project filter projection and effective appearance policy.
 - `client/native-layout.ts`, `native-node.tsx`, `native-motion.ts`: touch graph.
 - `client/identity.ts` and `client/appearance.ts` define visual identity and styling.
@@ -466,7 +502,7 @@ is found; browser-only rendering changes do not add an unrelated device gate.
 - `shared/hosts.ts`, `shared/model.ts`: host-qualified composition and freshness contracts.
 - `client/normalize.ts`: ownership and display model.
 - `client/layout.ts`, `geometry.ts`, `routing.ts`, `routing-scene.ts`: branch layout, collision checks and obstacle-aware route search.
-- `client/scene/delegation.ts`: delegation routes and attachment points across project depth changes.
+- `client/scene/delegation.ts`, `client/scene/depth.ts`: retained depth-routing comparison helpers used by historical acceptance fixtures; the main renderer uses the stable camera transform and layout routes.
 - `client/web.ts`, `client/scene/`: browser rendering and accessible overlays.
 - `index.server.ts`, `server/api.ts`, `shared/rpc.ts`: read-only host bridge.
 

@@ -63,6 +63,15 @@ function sameGeometry(before, after) {
     }
   }
 }
+function sameReadableTopology(before, after) {
+  assert.deepEqual(after.map(item => item.id).sort(), before.map(item => item.id).sort());
+  for (const prior of before) {
+    const next = after.find(item => item.id === prior.id);
+    assert.deepEqual(next.bounds, prior.bounds, `${prior.id} changed its local footprint`);
+    assert.equal(next.scale, 1, `${prior.id} left readable natural scale`);
+    assert.ok(Number.isFinite(next.position.x) && Number.isFinite(next.position.y), `${prior.id} has a finite packed position`);
+  }
+}
 function checkRepresentation(nodes) {
   const native = nodes.flatMap(item => item.kind === 'provider-subagent' ? [item.id] : item.members.filter(id => /^n\d+$/.test(id)));
   assert.equal(new Set(native).size, native.length);
@@ -223,7 +232,7 @@ async function capturedReplay(browser, fixturePath, errors) {
       'A workspace-level singleton remains individually visible');
     assert.ok(full.some(item => item.id === 'n6'), 'An error-attention member is not collapsed');
     const background = full.filter(item => item.kind === 'project' && item.id !== 'p0');
-    const backgroundGeometry = current => current.filter(item => background.some(root => root.id === item.id));
+    const backgroundLayout = current => current.filter(item => background.some(root => root.id === item.id));
     assert.ok(group && group.members.length > 1);
     assert.match(await node(page, group.id).getAttribute('aria-label'), /1 unread/i,
       'A grouped unread completion remains readable before expansion');
@@ -244,18 +253,21 @@ async function capturedReplay(browser, fixturePath, errors) {
     await settle(page);
     assert.equal(await node(page, group.id).count(), 1, 'Collapse restores the same group identity');
     sameGeometry(full, await inspect(page));
+    const focusLayout = backgroundLayout(await page.evaluate(() => window.overviewTest.layoutEvidence()));
     await node(page, 'p0').click();
     await settle(page);
     assert.deepEqual(await page.evaluate(() => window.overviewTest.state.focused), { kind: 'project', id: 'p0' });
+    assert.notDeepEqual((await inspect(page)).map(item => item.box), full.map(item => item.box), 'Project focus moves the graph camera');
     assert.equal(await node(page, group.id).count(), 1, 'Focus preserves explicit group choices');
-    sameGeometry(background, backgroundGeometry(await inspect(page)));
+    sameReadableTopology(focusLayout, backgroundLayout(await page.evaluate(() => window.overviewTest.layoutEvidence())));
     await page.screenshot({ path: `${output}/desktop-project.png` });
     await node(page, 'w0').click();
     await settle(page);
+    assert.deepEqual(await page.evaluate(() => window.overviewTest.state.focused), { kind: 'workspace', id: 'w0' });
     await node(page, group.id).click();
     await settle(page);
     for (const id of group.members) assert.equal(await node(page, id).count(), 1);
-    sameGeometry(background, backgroundGeometry(await inspect(page)));
+    sameReadableTopology(focusLayout, backgroundLayout(await page.evaluate(() => window.overviewTest.layoutEvidence())));
     await page.screenshot({ path: `${output}/desktop-expanded.png` });
     const collapse = page.locator(`[data-overview-collapse="${group.id}"]`);
     assert.equal(await collapse.innerText(), `Collapse ${group.members.length}`);
@@ -263,8 +275,13 @@ async function capturedReplay(browser, fixturePath, errors) {
     await collapse.click();
     await settle(page);
     assert.equal(await node(page, group.id).count(), 1);
-    sameGeometry(background, backgroundGeometry(await inspect(page)));
+    sameReadableTopology(focusLayout, backgroundLayout(await page.evaluate(() => window.overviewTest.layoutEvidence())));
 
+    await node(page, 'n0').focus();
+    await page.waitForFunction(() => {
+      const rect = document.querySelector('[data-overview-id="n0"]').getBoundingClientRect();
+      return rect.top >= 56 && rect.bottom <= innerHeight;
+    }, null, { timeout: 7000, polling: 'raf' });
     await node(page, 'n0').click();
     await settle(page);
     const selected = await inspect(page);
@@ -283,10 +300,36 @@ async function capturedReplay(browser, fixturePath, errors) {
     assert.equal(await page.evaluate(() => window.overviewTest.state.focused), null);
     await settle(page);
     sameGeometry(full, await inspect(page));
+    // Reset is a readable default, distinct from Back's retained camera history.
+    // Establish that default before checking wheel/reset and pan/reset round trips.
+    await page.locator('#overview-graph-reset').click();
+    await settle(page);
     const beforeWheel = await inspect(page);
+    const wheelLayout = await page.evaluate(() => window.overviewTest.layoutEvidence());
+    const wheelBuilds = await page.evaluate(() => window.overviewTest.telemetry().layoutBuilds);
+    await page.mouse.move(760, 500);
     await page.mouse.wheel(0, 600);
     await settle(page);
+    const afterWheel = await inspect(page);
+    assert.notDeepEqual(afterWheel.map(item => item.box), beforeWheel.map(item => item.box), 'Plain wheel changes the graph camera');
+    assert.deepEqual(await page.evaluate(() => window.overviewTest.layoutEvidence()), wheelLayout, 'Wheel zoom retains world layout');
+    assert.equal(await page.evaluate(() => window.overviewTest.telemetry().layoutBuilds), wheelBuilds, 'Wheel zoom does not rebuild layout');
+    await page.locator('#overview-graph-reset').click();
+    await settle(page);
     sameGeometry(beforeWheel, await inspect(page));
+    const beforePan = await inspect(page);
+    const canvasBox = await page.locator('canvas').boundingBox();
+    await page.mouse.move(canvasBox.x + 24, canvasBox.y + canvasBox.height - 24);
+    await page.mouse.down();
+    await page.mouse.move(canvasBox.x + 104, canvasBox.y + canvasBox.height - 84, { steps: 6 });
+    await page.mouse.up();
+    await settle(page);
+    assert.notDeepEqual((await inspect(page)).map(item => item.box), beforePan.map(item => item.box), 'Pointer drag pans the graph camera');
+    assert.deepEqual(await page.evaluate(() => window.overviewTest.layoutEvidence()), wheelLayout, 'Pointer pan retains world layout');
+    assert.equal(await page.evaluate(() => window.overviewTest.telemetry().layoutBuilds), wheelBuilds, 'Pointer pan does not rebuild layout');
+    await page.locator('#overview-graph-reset').click();
+    await settle(page);
+    sameGeometry(beforePan, await inspect(page));
     const beforeIcon = await inspect(page);
     await page.evaluate(() => { window.overviewTest.resetTelemetry(); window.overviewTest.updateIcon(); });
     await settle(page);
@@ -354,20 +397,19 @@ async function capturedReplay(browser, fixturePath, errors) {
     const depthAfter = await inspect(page);
     const delegationAfter = await page.evaluate(() => window.overviewTest.delegationEvidence());
     assert.ok(delegationBefore.length > 0 && delegationAfter.length === delegationBefore.length, 'Depth fixture retains visible delegation lines');
-    assert.ok(delegationAfter.every(line => line.matched), 'Moving delegation line buffers match overlay routes');
-    assert.notDeepEqual(delegationAfter.map(line => line.points), delegationBefore.map(line => line.points), 'Depth motion moves delegation attachments');
+    assert.ok(delegationAfter.every(line => line.matched), 'Delegation line buffers match overlay routes during activity');
+    assert.deepEqual(delegationAfter.map(line => line.points), delegationBefore.map(line => line.points), 'Activity retains delegation route geometry');
     const depthTelemetry = await page.evaluate(() => window.overviewTest.telemetry());
     assert.ok(depthTelemetry.maximumFieldBuildsPerFrame <= 1, 'Project updates, clock advance and arrivals share one field flush per render');
     assert.ok((await page.evaluate(() => window.overviewTest.geometryEvidence())).maximumNodeError < 0.001,
       'HTML nodes use the exact committed Three.js project transforms');
-    assert.ok(depthAfter.find(item => item.id === 'p0').box.width > depthBefore.find(item => item.id === 'p0').box.width * 1.01, 'Busy project becomes modestly larger');
-    assert.ok(depthAfter.find(item => item.id === 'p1').box.width < depthBefore.find(item => item.id === 'p1').box.width * 0.99, 'Quiet project gently recedes');
+    sameGeometry(depthBefore, depthAfter);
     const graphAfter = (await page.evaluate(() => window.overviewTest.telemetry())).graphs;
     for (const before of graphBefore) {
       const after = graphAfter.find(item => item.id === before.id);
       assert.ok(Math.abs((after.x + after.width / 2) - (before.x + before.width / 2)) < 1.5 && Math.abs((after.y + after.height / 2) - (before.y + before.height / 2)) < 1.5, 'Packed graph centres stay fixed');
-      assert.ok(after.width <= after.neutralWidth * 1.1 + 0.1 && after.height <= after.neutralHeight * 1.1 + 0.1,
-        'Activity growth stays within the maximum proportional allowance');
+      assert.ok(Math.abs(after.width - before.width) < 0.5 && Math.abs(after.height - before.height) < 0.5,
+        'Activity retains packed graph dimensions');
     }
     const spatial = await page.evaluate(() => window.overviewTest.spatialEvidence());
     for (const project of spatial) assert.ok(Math.abs(project.viewDepth * project.scaleMultiplier - 1000) < 0.001,
@@ -423,8 +465,7 @@ async function capturedReplay(browser, fixturePath, errors) {
     await fs.writeFile(`${output}/quiet-readiness.json`, JSON.stringify({ quietBefore, widths, frameTimes: returned.frameTimes, effectiveSeconds, minimumEffectiveSeconds: 1.4 }, null, 2));
     assert.ok(effectiveSeconds >= 1.4, 'Quiet return has at least 1.4 seconds of clamped animation time');
     assert.ok(widths.length > 3);
-    assert.ok(widths.slice(1).every((width, index) => width <= widths[index] + 0.5), 'Unfocus returns smoothly without a second enlargement');
-    assert.ok(widths.at(-1) <= quietBefore.width + 0.5);
+    assert.ok(widths.every(width => Math.abs(width - quietBefore.width) < 0.5), 'Focus and unfocus retain quiet project dimensions');
     await page.evaluate(() => window.overviewTest.motion(false));
     await settle(page);
     const pausedReturn = await inspect(page);
@@ -532,6 +573,11 @@ async function capturedReplay(browser, fixturePath, errors) {
     assert.equal((await page.evaluate(() => window.overviewTest.resourceEvidence())).zeroOpacityDrawables, 0, 'Transparent halo meshes are excluded from draws');
     await page.evaluate(() => { window.overviewTest.hostActivity('first'); window.overviewTest.hostActivity('second'); });
     await page.waitForTimeout(120);
+    await node(page, 'second:native:same:child').focus();
+    await page.waitForFunction(() => {
+      const rect = document.querySelector('[data-overview-id="second:native:same:child"]').getBoundingClientRect();
+      return rect.top >= 56 && rect.bottom <= innerHeight;
+    }, null, { timeout: 7000, polling: 'raf' });
     await node(page, 'second:native:same:child').click();
     const beforeDisconnect = await inspect(page);
     await page.evaluate(() => window.overviewTest.hostConnection('first', 'disconnected'));
@@ -602,9 +648,10 @@ async function capturedReplay(browser, fixturePath, errors) {
     await settle(page);
     assert.equal(await node(page, 'w0').count(), 0, 'Archived workspace disappears');
     const afterWorkspaceArchive = await page.evaluate(() => window.overviewTest.layoutEvidence());
-    assert.ok(afterWorkspaceArchive.some(project => project.scale
-      > (beforeWorkspaceArchive.find(previous => previous.id === project.id)?.scale ?? Infinity) + 0.001),
-      'Archiving a dense workspace enlarges the remaining project framing');
+    assert.ok(afterWorkspaceArchive.every(project => Math.abs(project.scale - 1) < 0.001),
+      'Archiving a dense workspace retains readable natural-scale framing');
+    assert.ok(beforeWorkspaceArchive.every(project => Math.abs(project.scale - 1) < 0.001),
+      'Dense workspace starts at readable natural scale');
     assert.deepEqual(afterWorkspaceArchive.sort((a, b) => a.id.localeCompare(b.id)),
       (await page.evaluate(() => window.overviewTest.freshFitEvidence())).sort((a, b) => a.id.localeCompare(b.id)),
       'A dense workspace archive matches a fresh fit');
@@ -728,7 +775,7 @@ async function capturedReplay(browser, fixturePath, errors) {
     const captured = process.env.OVERVIEW_ROUTING_FIXTURE ? await capturedReplay(browser, process.env.OVERVIEW_ROUTING_FIXTURE, errors) : null;
     assert.deepEqual(errors, []);
     await fs.writeFile(`${output}/renderer-results.json`, JSON.stringify({ ok: true, renderer: 'Actual Three.js renderer, Chromium SwiftShader; not hardware performance evidence', full, selected, bubbleText, depthBefore, depthAfter, ambientEvidence, renderedMovement, lightGrid, darkGrid, feedArrival, illuminationGain, resources, reconnectClock, filtered, captured, ambientFrames: ambientAfter.frames, errors }, null, 2));
-    console.log(JSON.stringify({ ok: true, output, checks: 'cold load, ownership roles, stable avatars, grouping, selection, visibility, icons, no wheel zoom, bounded bubbles, activity depth, stable centres, preserved pulses, frozen inspection, project filtering and one refit, hidden effects removed without replay, explicit empty filter, visible grid structure and motion, idle/paused/hidden/disconnected scheduler, themes, shader fallback, cleanup' }));
+    console.log(JSON.stringify({ ok: true, output, checks: 'cold load, ownership roles, stable avatars, grouping, selection, visibility, icons, wheel zoom and pointer pan with stable world layout, bounded bubbles, activity with stable geometry and centres, preserved pulses, frozen inspection, project filtering and one refit, hidden effects removed without replay, explicit empty filter, visible grid structure and motion, idle/paused/hidden/disconnected scheduler, themes, shader fallback, cleanup' }));
   } catch (error) {
     if (page) {
       await page.screenshot({ path: `${output}/renderer-failure.png` }).catch(() => {});

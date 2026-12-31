@@ -3,6 +3,7 @@ import { nativeGraphLayout, nativeInitialScrollX, nativeLayoutInputs, nativeSumm
 import { projectView } from "../client/project-filter";
 import { unassignedScopeId } from "../shared/presentation";
 import { StableLayout } from "../client/layout";
+import { nodeAppearance } from "../client/appearance";
 import { rectsOverlap, segmentIntersectsRect, segmentsCross } from "../client/geometry";
 import type { OverviewHostState, OverviewModel, OverviewNode } from "../shared/model";
 
@@ -78,8 +79,8 @@ describe("native spatial ownership graph", () => {
       agent("native-deep", "w0", "native-a", true), agent("native-deeper", "w0", "native-deep", true), agent("other-child", "w0", "another", true)];
     const layout = nativeGraphLayout(model, { kind: "workspace", id: "w0" }, 360);
     expect(layout.width).toBeGreaterThan(360);
-    expect(layout.nodes.find(node => node.id === "a0")!.body.width).toBe(32);
-    expect(layout.nodes.find(node => node.id === "native-a")!.body.width).toBe(34);
+    expect(layout.nodes.find(node => node.id === "a0")!.body.width).toBe(nodeAppearance.agent.size);
+    expect(layout.nodes.find(node => node.id === "native-a")!.body.width).toBe(nodeAppearance.subagent.outerSize);
     expect(layout.nodes.find(node => node.id === "native-a")!.labelBounds!.height).toBe(60);
     expect(layout.nodes.filter(node => node.kind === "agent").map(node => node.body.y)).toEqual([layout.nodes.find(node => node.id === "a0")!.body.y, layout.nodes.find(node => node.id === "another")!.body.y]);
     valid(layout);

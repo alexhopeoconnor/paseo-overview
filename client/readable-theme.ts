@@ -21,10 +21,10 @@ export function textContrast(foreground: string, background: string): number | u
   return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
 }
 
-/** Small operational text must work on both the page and card surfaces.
+/** Small labels and operational text must work on both the page and card surfaces.
  * Only opaque hex palettes can be resolved without DOM/native colour APIs.
  * Unknown custom colour forms retain the host palette for host-level validation.
- * This is a presentation copy: saved appearance and the Spatial palette are intact.
+ * This is a presentation copy: saved appearance and graph artwork colours are intact.
  */
 export function readableTheme(theme: OverviewTheme): OverviewTheme {
   const backgrounds = [theme.background, theme.surface];

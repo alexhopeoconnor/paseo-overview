@@ -3,8 +3,8 @@ import { Modal } from "@getpaseo/plugin/client/ui";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AppState, Platform, Pressable, StyleSheet, Text, View } from "react-native";
 import type { OverviewHostSummary } from "../shared/model";
-import { canonicalProjectFilter, type OverviewPresentation, type OverviewScope, type PresentationAction } from "../shared/presentation";
-import type { AgentTarget, FloatingCardPositioner, OverviewAnchor, OverviewFullscreen, OverviewMountOptions, OverviewRenderInput, OverviewRenderer, OverviewTheme } from "../shared/renderer";
+import { canonicalProjectFilter, type OverviewPresentation, type OverviewScope, type PresentationAction, type ViewMode } from "../shared/presentation";
+import type { AgentTarget, GraphCamera, FloatingCardPositioner, OverviewAnchor, OverviewFullscreen, OverviewMountOptions, OverviewRenderInput, OverviewRenderer, OverviewTheme } from "../shared/renderer";
 import { DEFAULT_APPEARANCE, overviewAppearance, type OverviewAppearance } from "../shared/settings";
 import { emptyOverviewModel, isHostAuthoritative } from "../shared/hosts";
 import { AgentDetails } from "./agent-details";
@@ -15,13 +15,13 @@ import { OverviewHeader } from "./header";
 import { createOverviewHosts } from "./hosts";
 import { NativeOverview } from "./native";
 import { OperationalView } from "./operational-view";
-import { Finder } from "./finder";
 import { Inspector } from "./inspector";
-import type { SearchResult } from "./search";
-import { createFocusView } from "./focus-view";
 import { parentScope, recallPresentation, reconcilePresentation, reducePresentation, rememberPresentation } from "./presentation";
 import { createProjectView } from "./project-filter";
 import { captureOverviewReturnPoint, focusOverviewElement, focusOverviewInspector, mountFloatingCard, mountGraphFullscreen, mountOverview, mountOverviewNavigation, restoreOverviewListAnchor } from "./web";
+
+const viewControl = (mode: ViewMode) => mode === "spatial" ? "overview-view-graph" : "overview-view-cards";
+const cameraKey = (scope: OverviewScope) => scope ? `${scope.kind}:${scope.id}` : "all";
 
 function sameAppearance(left: OverviewAppearance, right: OverviewAppearance): boolean {
   return left.theme === right.theme && left.background === right.background && left.depth === right.depth
@@ -88,8 +88,6 @@ export function OverviewScreen(props: OverviewScreenProps) {
   hostChoicesRef.current = hostChoices;
   const [actionError, setActionError] = useState("");
   const [renderError, setRenderError] = useState("");
-  const [finderOpen, setFinderOpen] = useState(false);
-  const [relationships, setRelationships] = useState(false);
   const [screenWidth, setScreenWidth] = useState(0);
   const [fullscreenActive, setFullscreenActive] = useState(false);
   const [fullscreenSupported, setFullscreenSupported] = useState(false);
@@ -118,12 +116,8 @@ export function OverviewScreen(props: OverviewScreenProps) {
   // Pending refit survives until a catalogue carrying the requested filter is
   // actually delivered to the renderer.
   const refit = observationReady && lastRefitKey.current !== refitKey;
-  const focusView = useMemo(() => createFocusView(view.model, presentation.scope), [view.model, presentation.scope]);
-  const relationshipGraph = Platform.OS === "web" && !renderError && presentation.mode === "overview" && relationships && !!focusView && !focusView.limited;
-  const graphVisible = presentation.mode === "spatial" || relationshipGraph;
-  const effectiveAppearance = useMemo(() => relationshipGraph ? { ...appearance, background: "off" as const, depth: "off" as const } : appearance, [appearance, relationshipGraph]);
-  const renderInput = useMemo<OverviewRenderInput>(() => ({ catalog: model, view, refit,
-    scene: relationshipGraph ? focusView!.scene : undefined }), [model, view, refit, relationshipGraph, focusView]);
+  const graphVisible = presentation.mode === "spatial";
+  const renderInput = useMemo<OverviewRenderInput>(() => ({ catalog: model, view, refit }), [model, view, refit]);
   const appliedInput = useRef<OverviewRenderInput | null>(null);
   const dispatch = useCallback((action: PresentationAction) => {
     if (action.type === "select" && action.id) setActionError("");
@@ -137,14 +131,14 @@ export function OverviewScreen(props: OverviewScreenProps) {
   hostFilterRef.current = presentation.hostFilter;
 
   const screen = useRef<View | null>(null);
-  const finderOrigin = useRef<ReturnType<typeof captureOverviewReturnPoint>>({ focusKey: "overview-find" });
-  const relationshipOrigin = useRef<ReturnType<typeof captureOverviewReturnPoint>>({ focusKey: "overview-task-heading" });
+  const viewReturns = useRef(new Map<string, ReturnType<typeof captureOverviewReturnPoint>>());
   const pendingScopeFocus = useRef<string | null>(null);
   const taskRowOrder = useMemo(() => new Map<string, readonly string[]>(), [props.host.id]);
   const fullscreen = useRef<OverviewFullscreen | null>(null);
   const panel = useRef<View | null>(null);
   const card = useRef<View | null>(null);
   const renderer = useRef<OverviewRenderer | null>(null);
+  const retainedCamera = useRef<{ hostId: string; refitKey: string; cameras: ReadonlyMap<string, GraphCamera> } | null>(null);
   const floating = useRef<FloatingCardPositioner | null>(null);
   const anchor = useRef<OverviewAnchor | null>(null);
   const coordinator = useRef<ReturnType<typeof createOverviewHosts> | null>(null);
@@ -192,8 +186,8 @@ export function OverviewScreen(props: OverviewScreenProps) {
     void fullscreen.current?.exit().catch(() => {});
     navigation?.openAgent({ agentId: target.agentId, serverId: target.hostId });
   }, [navigation]);
-  const current = useRef({ model, view, input: renderInput, refitKey, observationReady, theme, appearance: effectiveAppearance, presentation, openAgent, dispatch, finderOpen, relationships });
-  current.current = { model, view, input: renderInput, refitKey, observationReady, theme, appearance: effectiveAppearance, presentation, openAgent, dispatch, finderOpen, relationships };
+  const current = useRef({ model, view, input: renderInput, refitKey, observationReady, theme, appearance, presentation, openAgent, dispatch });
+  current.current = { model, view, input: renderInput, refitKey, observationReady, theme, appearance, presentation, openAgent, dispatch };
   const browser = Platform.OS === "web" && !renderError;
   const selected = view.model.nodes.find(node => node.id === presentation.selectedId);
   const previousSelection = useRef<string | null>(null);
@@ -202,69 +196,52 @@ export function OverviewScreen(props: OverviewScreenProps) {
     previousSelection.current = null;
     current.current.dispatch({ type: "select", id: null });
     if (id && renderer.current?.focusNode(id)) return;
-    if (id && focusOverviewElement(screen.current, `overview-reference-${id}`)) return;
     if (id && focusOverviewElement(screen.current, `overview-agent-${id}`)) return;
-    if (current.current.relationships && focusOverviewElement(screen.current, "overview-relationships-back")) return;
-    focusOverviewElement(screen.current, "overview-find");
-  }, []);
-  const leaveRelationships = useCallback(() => {
-    setRelationships(false);
-    current.current.dispatch({ type: "restore", ...relationshipOrigin.current });
+    focusOverviewElement(screen.current, viewControl(current.current.presentation.mode));
   }, []);
   const navigate = useCallback((scope: OverviewScope, selectedId?: string | null) => {
     previousSelection.current = null;
-    pendingScopeFocus.current = selectedId ? null : scope?.kind === "workspace" ? "overview-task-heading" : `overview-scope-${scope?.id ?? "fleet"}`;
+    pendingScopeFocus.current = selectedId ? null : current.current.presentation.mode === "spatial"
+      ? `overview-graph-${scope?.id ?? "reset"}` : scope?.kind === "workspace" ? "overview-task-heading" : `overview-scope-${scope?.id ?? "projects"}`;
     const point = captureOverviewReturnPoint(screen.current);
     dispatch({ type: "navigate", scope, selectedId, ...point });
-    setRelationships(false);
   }, [dispatch]);
   const goBack = useCallback(() => {
-    if (current.current.relationships) { leaveRelationships(); return; }
     previousSelection.current = null;
     pendingScopeFocus.current = null;
     const state = current.current.presentation;
-    setRelationships(false);
     current.current.dispatch(state.history.length ? { type: "back" }
       : { type: "focus", scope: parentScope(state.scope, current.current.model) });
-  }, [leaveRelationships]);
-  const chooseResult = (result: SearchResult) => {
-    previousSelection.current = null;
-    pendingScopeFocus.current = result.selectedId ? null : result.scope?.kind === "workspace" ? "overview-task-heading" : `overview-scope-${result.scope?.id ?? "fleet"}`;
-    setActionError("");
-    dispatch({ type: "navigate", scope: result.scope, selectedId: result.selectedId, ...finderOrigin.current });
-    setRelationships(false);
-    setFinderOpen(false);
-  };
-  const openFinder = useCallback(() => {
-    finderOrigin.current = captureOverviewReturnPoint(screen.current);
-    finderOrigin.current.focusKey ??= "overview-find";
-    setFinderOpen(true);
   }, []);
+  const changeMode = (mode: ViewMode) => {
+    const state = current.current.presentation;
+    if (state.mode === mode) return;
+    const key = `${state.mode}:${state.scope?.id ?? "projects"}`;
+    viewReturns.current.set(key, captureOverviewReturnPoint(screen.current));
+    while (viewReturns.current.size > 20) viewReturns.current.delete(viewReturns.current.keys().next().value!);
+    const point = viewReturns.current.get(`${mode}:${state.scope?.id ?? "projects"}`);
+    dispatch({ type: "set-mode", mode });
+    dispatch({ type: "restore", focusKey: point?.focusKey ?? viewControl(mode), listAnchor: point?.listAnchor });
+  };
   useEffect(() => mountOverviewNavigation(screen.current, {
-    find: openFinder,
     escape: () => {
-      if (current.current.finderOpen) { setFinderOpen(false); focusOverviewElement(screen.current, "overview-find"); }
-      else if (current.current.presentation.selectedId) closeDetails();
-      else if (current.current.relationships) leaveRelationships();
+      if (current.current.presentation.selectedId) closeDetails();
       else goBack();
     },
-  }), [props.host.id, closeDetails, goBack, openFinder, leaveRelationships]);
+  }), [props.host.id, closeDetails, goBack]);
   useEffect(() => {
-    if (relationships && presentation.scope?.kind !== "workspace") setRelationships(false);
-  }, [relationships, presentation.scope]);
-  useEffect(() => {
-    if (selected) focusOverviewInspector(screen.current);
-  }, [selected?.id, presentation.mode, relationshipGraph]);
+    if (selected && !(browser && presentation.mode === "spatial")) focusOverviewInspector(screen.current);
+  }, [selected?.id, presentation.mode, browser]);
   useEffect(() => {
     const id = pendingScopeFocus.current;
-    if (!id || presentation.restore) return;
-    if (!focusOverviewElement(screen.current, id)) focusOverviewElement(screen.current, "overview-find");
+    if (!id || presentation.restore || graphVisible) return;
+    if (!focusOverviewElement(screen.current, id)) focusOverviewElement(screen.current, viewControl(current.current.presentation.mode));
     pendingScopeFocus.current = null;
-  }, [presentation.scope, presentation.selectedId, presentation.restore]);
+  }, [presentation.scope, presentation.selectedId, presentation.restore, graphVisible]);
   useEffect(() => {
     if (previousSelection.current && !presentation.selectedId) {
       setActionError("The selected result is outside the current filters or is no longer available.");
-      focusOverviewElement(screen.current, "overview-find");
+      focusOverviewElement(screen.current, viewControl(current.current.presentation.mode));
     }
     previousSelection.current = presentation.selectedId;
   }, [presentation.selectedId]);
@@ -272,7 +249,7 @@ export function OverviewScreen(props: OverviewScreenProps) {
     const point = current.current.presentation.restore;
     restoreOverviewListAnchor(screen.current, point?.listAnchor);
     if (point?.focusKey && !focusOverviewElement(screen.current, point.focusKey))
-      focusOverviewElement(screen.current, "overview-find");
+      focusOverviewElement(screen.current, viewControl(current.current.presentation.mode));
     current.current.dispatch({ type: "restored" });
   }, []);
 
@@ -341,16 +318,17 @@ export function OverviewScreen(props: OverviewScreenProps) {
       const options: OverviewMountOptions = {
         input: initial.input, theme: initial.theme, appearance: initial.appearance,
         presentation: initial.presentation, motion: initial.presentation.motion,
+        camera: retainedCamera.current?.hostId === props.host.id && retainedCamera.current.refitKey === initial.refitKey
+          ? retainedCamera.current.cameras.get(cameraKey(initial.presentation.scope)) : undefined,
+        cameraHistory: retainedCamera.current?.hostId === props.host.id && retainedCamera.current.refitKey === initial.refitKey
+          ? retainedCamera.current.cameras : undefined,
         onSelect: id => {
           // A user dismiss/collapse of a still-known node is not a removal.
           if (!id && current.current.view.model.nodes.some(node => node.id === current.current.presentation.selectedId))
             previousSelection.current = null;
           current.current.dispatch({ type: "select", id });
         },
-        onFocus: scope => navigate(scope), onBack: () => {
-          if (current.current.relationships) leaveRelationships();
-          else goBack();
-        },
+        onFocus: scope => navigate(scope), onBack: goBack,
         onGroupChange: (id, expanded) => current.current.dispatch({ type: expanded ? "expand-group" : "collapse-group", id }),
         onSelectionAnchor: value => { anchor.current = value; floating.current?.update(value); },
         onOpenAgent: target => current.current.openAgent(target), onError: setRenderError,
@@ -361,16 +339,16 @@ export function OverviewScreen(props: OverviewScreenProps) {
       appliedInput.current = initial.input;
       if (initial.observationReady) lastRefitKey.current = initial.refitKey;
       mounted.setAppearance(initial.appearance);
-      if (relationshipGraph && !mounted.focusNode(initial.presentation.scope!.id))
-        focusOverviewElement(screen.current, "overview-relationships-back");
       return () => {
+        const cameras = mounted.getCameraHistory?.();
+        if (cameras) retainedCamera.current = { hostId: props.host.id, refitKey: current.current.refitKey, cameras };
         mounted.dispose();
         if (appliedInput.current === initial.input) appliedInput.current = null;
         lastRefitKey.current = null;
         if (renderer.current === mounted) renderer.current = null;
       };
     } catch (cause) { setRenderError(cause instanceof Error ? cause.message : "Graph rendering is unavailable."); }
-  }, [browser, graphVisible, relationshipGraph, props.host.id, navigate, goBack, leaveRelationships]);
+  }, [browser, graphVisible, props.host.id, navigate, goBack]);
 
   useEffect(() => {
     const mounted = renderer.current;
@@ -380,11 +358,19 @@ export function OverviewScreen(props: OverviewScreenProps) {
     lastRefitKey.current = refitKey;
   }, [renderInput, refitKey, observationReady]);
   useEffect(() => { renderer.current?.updateTheme(theme); }, [theme]);
-  useEffect(() => { renderer.current?.setAppearance(effectiveAppearance); }, [effectiveAppearance]);
+  useEffect(() => { renderer.current?.setAppearance(appearance); }, [appearance]);
   useEffect(() => { renderer.current?.setMotion(presentation.motion); }, [presentation.motion]);
   useEffect(() => { renderer.current?.setGroups(presentation.groups); }, [presentation.groups]);
   useEffect(() => { renderer.current?.setFocus(presentation.scope); }, [presentation.scope]);
   useEffect(() => { renderer.current?.setSelection(presentation.selectedId); }, [presentation.selectedId]);
+  useEffect(() => {
+    if (!graphVisible || !browser) return;
+    const point = presentation.restore;
+    const id = point?.focusKey ?? pendingScopeFocus.current;
+    if (id && !focusOverviewElement(screen.current, id)) focusOverviewElement(screen.current, "overview-graph-reset");
+    pendingScopeFocus.current = null;
+    if (point) dispatch({ type: "restored" });
+  }, [graphVisible, browser, presentation.scope, presentation.restore, dispatch]);
   useEffect(() => {
     if (!observationReady) return;
     setOwned(previous => {
@@ -397,7 +383,8 @@ export function OverviewScreen(props: OverviewScreenProps) {
   }, [model, presentation.scope, presentation.selectedId, presentation.projectFilter, props.host.id, observationReady]);
   useEffect(() => {
     if (!browser || !selected || presentation.mode !== "spatial") return;
-    const positioned = mountFloatingCard(panel.current, card.current, closeDetails);
+    const positioned = mountFloatingCard(panel.current, card.current, closeDetails,
+      () => focusOverviewInspector(screen.current));
     floating.current = positioned;
     positioned?.update(anchor.current);
     return () => { positioned?.dispose(); if (floating.current === positioned) floating.current = null; };
@@ -411,7 +398,6 @@ export function OverviewScreen(props: OverviewScreenProps) {
   const loading = !noProjectsSelected && !catalogueHasGraph && !anyAuthoritative && !allOffline;
   const empty = !noProjectsSelected && !loading && !catalogueHasGraph;
   const showAllProjects = () => {
-    setRelationships(false);
     previousSelection.current = null;
     dispatch({ type: "set-project-filter", projectIds: null });
     // Show all is also the explicit return from a focused graph. It never runs
@@ -425,11 +411,11 @@ export function OverviewScreen(props: OverviewScreenProps) {
   const compact = props.layout.compact || screenWidth > 0 && screenWidth < 760;
   return <View ref={screen} testID="overview-screen" onLayout={event => setScreenWidth(event.nativeEvent.layout.width)} style={[styles.screen, { backgroundColor: theme.background }]}>
     <OverviewHeader model={model} view={view} presentation={presentation} hostChoices={hostChoices} theme={theme} compact={compact}
-      onHostFilter={hostId => { setRelationships(false); dispatch({ type: "set-host-filter", hostId }); }}
-      onProjectFilter={projectIds => { setRelationships(false); dispatch({ type: "set-project-filter", projectIds }); }}
+      onHostFilter={hostId => dispatch({ type: "set-host-filter", hostId })}
+      onProjectFilter={projectIds => dispatch({ type: "set-project-filter", projectIds })}
       onProject={scope => navigate(scope)} onBack={goBack}
-      onMode={mode => { setRelationships(false); dispatch({ type: "set-mode", mode, ...captureOverviewReturnPoint(screen.current) }); }}
-      onFind={openFinder} onFleet={() => navigate(null)}
+      onMode={changeMode} onProjects={() => navigate(null)}
+      onTaskFilter={filter => dispatch({ type: "set-task-filter", filter })}
       onMotion={() => dispatch({ type: "set-motion", enabled: !presentation.motion })}
       fullscreen={fullscreenSupported ? { active: fullscreenActive, toggle: toggleFullscreen } : undefined}
       appearance={presentation.mode === "spatial" ? appearance : undefined} appearanceDisabled={!appearanceReady || appearanceSettingsHost !== props.host.id || appearanceSettings.saving || Boolean(appearanceSettings.saveError) || Boolean(appearanceNotice)} appearanceError={appearanceProblem}
@@ -453,27 +439,12 @@ export function OverviewScreen(props: OverviewScreenProps) {
     {!graphVisible && loading ? <View style={styles.notice}><Text accessibilityLiveRegion="polite" style={{ color: theme.muted, fontSize: 13 }}>Loading host activity…</Text></View> : null}
     {!graphVisible && noProjectsSelected ? <View style={styles.notice}><Text style={{ color: theme.foreground, fontSize: 14 }}>No projects selected</Text>
       <Pressable accessibilityRole="button" onPress={showAllProjects} style={styles.emptyAction}><Text style={{ color: theme.foreground, fontSize: 14 }}>Show all projects</Text></Pressable></View> : null}
-    {renderError ? <View style={styles.notice}><Text style={{ color: theme.muted, fontSize: 12 }}>{presentation.mode === "spatial" ? "Using the touch graph." : "The named task list remains available."} {renderError}</Text>{Platform.OS === "web" ? <Pressable accessibilityRole="button" onPress={() => setRenderError("")}><Text style={{ color: theme.selection, fontSize: 12 }}>Retry graph</Text></Pressable> : null}</View> : null}
-    {relationships && presentation.mode === "overview" ? <View style={styles.notice}>
-      <Pressable nativeID="overview-relationships-back" testID="overview-relationships-back" accessibilityRole="button" onPress={leaveRelationships} style={styles.emptyAction}><Text style={{ color: theme.foreground, fontSize: 14 }}>Back to named task list</Text></Pressable>
-      {focusView?.limited ? <Text style={{ color: theme.muted, fontSize: 13 }}>This workspace has more than 60 agents. Use the named list and finder to inspect its relationships.</Text> : null}
-      {Platform.OS !== "web" ? <Text style={{ color: theme.muted, fontSize: 13 }}>Parent and delegation relationships are shown in the named list and agent details.</Text> : null}
-      {focusView?.references.map(node => <Pressable key={node.id} nativeID={`overview-reference-${node.id}`} testID={`overview-reference:${node.id}`}
-        accessibilityRole="button" style={styles.emptyAction} onPress={() => dispatch({ type: "select", id: node.id })}>
-        <Text style={{ color: theme.foreground, fontSize: 14 }}>Delegation outside this workspace: {node.label}</Text>
-      </Pressable>)}
-    </View> : null}
+    {renderError ? <View style={styles.notice}><Text style={{ color: theme.muted, fontSize: 12 }}>{presentation.mode === "spatial" ? "Using the touch graph." : "Cards remain available."} {renderError}</Text>{Platform.OS === "web" ? <Pressable accessibilityRole="button" onPress={() => setRenderError("")}><Text style={{ color: theme.selection, fontSize: 12 }}>Retry graph</Text></Pressable> : null}</View> : null}
     <View style={[styles.canvasArea, { flexDirection: "row" }]}>
       {!graphVisible ? <OperationalView model={view.model} presentation={presentation} theme={theme}
         rowOrder={taskRowOrder}
-        onNavigate={navigate} onSelect={id => {
-          dispatch({ type: "set-pane", pane: "tasks" }); dispatch({ type: "select", id });
-        }}
-        onTaskFilter={filter => dispatch({ type: "set-task-filter", filter })} onRelationships={() => {
-          relationshipOrigin.current = { ...captureOverviewReturnPoint(screen.current), focusKey: "overview-task-heading" };
-          dispatch({ type: "set-pane", pane: "tasks" }); setRelationships(true);
-        }}
-        onPane={pane => dispatch({ type: "set-pane", pane })}
+        onNavigate={navigate} onSelect={id => dispatch({ type: "select", id })}
+        onTaskFilter={filter => dispatch({ type: "set-task-filter", filter })}
         restoration={presentation.restore} onRestored={finishRestore} /> : browser ? <>
         <View ref={panel} testID="overview-canvas-host" style={styles.canvas} />
         {noProjectsSelected ? <View style={styles.empty}>
@@ -499,12 +470,6 @@ export function OverviewScreen(props: OverviewScreenProps) {
       {selected && presentation.mode === "overview" ? <Inspector model={view.model} node={selected} theme={theme} compact={compact}
         onClose={closeDetails} onOpenAgent={navigation ? openAgent : undefined} /> : null}
     </View>
-    {finderOpen ? <Modal title="Find projects, workspaces and agents" open onOpenChange={open => { if (!open) { setFinderOpen(false); focusOverviewElement(screen.current, "overview-find"); } }}>
-      <Modal.Content scrollable={false} contentContainerStyle={{ padding: 0, gap: 0 }}><Finder model={view.model} query={presentation.finderQuery} theme={theme}
-        filtered={presentation.projectFilter !== null} onShowAllProjects={showAllProjects}
-        onQuery={query => dispatch({ type: "set-finder-query", query })} onChoose={chooseResult}
-        onClose={() => { setFinderOpen(false); focusOverviewElement(screen.current, "overview-find"); }} /></Modal.Content>
-    </Modal> : null}
     {!browser && presentation.mode === "spatial" ? <Modal title="Agent details" open={!!selected} onOpenChange={open => { if (!open) closeDetails(); }}>
       <Modal.Content scrollable={false} contentContainerStyle={{ padding: 0, gap: 0 }}>{detailsFor(hostTheme)}</Modal.Content>
     </Modal> : null}

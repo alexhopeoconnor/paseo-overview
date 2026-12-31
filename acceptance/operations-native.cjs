@@ -85,17 +85,26 @@ async function bundleEntry() {
 
 const html = '<!doctype html><html><meta name="viewport" content="width=device-width,initial-scale=1"><style>*{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;font-family:Arial,sans-serif;background:#f7f8fb}#app{height:100%;display:flex;flex-direction:column}button,input{font-family:inherit}</style><div id="app"></div></html>';
 
-async function readableEvidence(page) {
+async function cardsLayout(page) {
   await byId(page, 'overview-operational').waitFor({ state: 'visible' });
-  await byId(page, 'overview-task-list').waitFor({ state: 'visible' });
-  const row = page.locator('[data-testid="overview-task-list"] [id^="overview-agent-"]').first();
-  await row.waitFor({ state: 'visible' });
-  return {
-    text: (await row.innerText()).split('\n').slice(0, 4),
-    canvasCount: await page.locator('canvas').count(),
-    nativeGraphCount: await byId(page, 'overview-native-graph').count(),
-    taskList: await byId(page, 'overview-task-list').boundingBox(),
-  };
+  return page.evaluate(() => {
+    const root = document.querySelector('[data-testid="overview-operational"]');
+    const text = root ? [...root.querySelectorAll('*')].filter(element => {
+      const box = element.getBoundingClientRect();
+      return element.textContent?.trim() && box.width > 0 && box.height > 0;
+    }) : [];
+    const controls = root ? [...root.querySelectorAll('[role="button"]')].filter(element => element.getBoundingClientRect().height > 0) : [];
+    return {
+      clientWidth: root?.clientWidth ?? 0,
+      scrollWidth: root?.scrollWidth ?? 0,
+      minFontPx: text.length ? Math.min(...text.map(element => parseFloat(getComputedStyle(element).fontSize))) : null,
+      minTargetPx: controls.length ? Math.min(...controls.map(element => element.getBoundingClientRect().height)) : null,
+      projectCards: document.querySelectorAll('[data-testid^="overview-project-card:"]').length,
+      workspaceCards: document.querySelectorAll('[data-testid^="overview-workspace-card:"]').length,
+      taskLists: document.querySelectorAll('[data-testid="overview-task-list"]').length,
+      nativeGraphCount: document.querySelectorAll('[data-testid="overview-native-graph"]').length,
+    };
+  });
 }
 
 (async () => {
@@ -105,6 +114,7 @@ async function readableEvidence(page) {
       'RN-Web ios branch, not a physical native device',
       'Not DOM-free or Hermes evidence',
       'Host Modal is mocked; packaged/native host acceptance remains separate',
+      'DOM focus helpers are disabled by the ios Platform override, so native Back/focus is asserted by visible destination rather than DOM activeElement',
       'Passive observer and settings are fixture stubs, not transport evidence',
     ],
     viewport: { width: 390, height: 844, deviceScaleFactor: 2 },
@@ -133,64 +143,74 @@ async function readableEvidence(page) {
     assert.deepEqual(entry, { platform: 'ios', branch: 'rn-web-ios' });
     results.entry = entry;
 
-    results.defaultOverview = await readableEvidence(page);
-    assert.ok(results.defaultOverview.text[0].length > 0, 'default native-branch Overview has task text');
-    assert.ok(results.defaultOverview.taskList.height >= 100, 'default task list is readable');
-    assert.equal(results.defaultOverview.canvasCount, 0, 'readable Overview has no canvas');
-    assert.equal(results.defaultOverview.nativeGraphCount, 0, 'default is not the legacy graph');
-    await page.screenshot({ path: path.join(output, 'native-default-overview.png') });
-    results.screenshots.push('native-default-overview.png');
-
     const initial = await snapshot(page);
+    await byId(page, 'overview-native-graph').waitFor({ state: 'visible', timeout: 30000 });
+    assert.equal(await byId(page, 'overview-operational').count(), 0, 'fresh native session opens Graph');
+    assert.equal(await page.locator('canvas').count(), 0, 'native touch graph uses RN primitives, not WebGL canvas');
+    results.freshGraph = { nativeGraph: true, cards: false, canvas: false };
+    await page.screenshot({ path: path.join(output, 'native-fresh-graph.png') });
+    results.screenshots.push('native-fresh-graph.png');
+
+    await byId(page, 'overview-view-cards').click();
+    await byId(page, 'overview-project-cards').waitFor({ state: 'visible' });
+    const grid = await cardsLayout(page);
+    assert.ok(grid.projectCards >= 30);
+    assert.equal(grid.taskLists, 0, 'Cards root has no global agent list');
+    assert.equal(grid.nativeGraphCount, 0);
+    assert.ok(grid.scrollWidth <= grid.clientWidth + 1, 'native Cards grid has no horizontal overflow');
+    assert.ok(grid.minFontPx >= 12 && grid.minTargetPx >= 44);
+    assert.match(await byId(page, 'overview-operational').innerText(), /30 projects · 3 Unassigned areas/);
+    results.grid = grid;
+    await page.screenshot({ path: path.join(output, 'native-cards-grid.png') });
+    results.screenshots.push('native-cards-grid.png');
+
     const bigProjectId = `logical-project/${initial.anchors.bigProjectGroupId}`;
     const denseWorkspaceId = initial.anchors.denseWorkspaceId;
-    const workingId = initial.anchors.workingNodeId;
-    const workingNode = initial.model.nodes.find(node => node.id === workingId);
-    await byId(page, 'overview-view-switch').click();
-    await byId(page, 'overview-native-graph').waitFor({ state: 'visible' });
-    await byId(page, `overview-native-logical-project:${bigProjectId}`).waitFor({ state: 'visible' });
-    assert.equal(await page.locator('canvas').count(), 0, 'native touch graph uses RN primitives, not WebGL canvas');
-    await page.screenshot({ path: path.join(output, 'native-spatial-fleet.png') });
-    results.screenshots.push('native-spatial-fleet.png');
+    const nativeId = initial.anchors.foldedUnreadNodeId;
+    const nativeNode = initial.model.nodes.find(node => node.id === nativeId);
+    await byId(page, `overview-project-card:${bigProjectId}`).click();
+    await byId(page, 'overview-workspace-cards').waitFor({ state: 'visible' });
+    assert.equal(await byId(page, 'overview-native-graph').count(), 0);
+    await byId(page, `overview-workspace-card:${denseWorkspaceId}`).click();
+    await byId(page, 'overview-task-list').waitFor({ state: 'visible' });
+    await byId(page, `overview-agent:${nativeId}`).waitFor({ state: 'visible' });
+    const listBox = await byId(page, 'overview-task-list').boundingBox();
+    assert.ok(listBox && listBox.height >= 100, 'compact workspace agent list remains usable');
+    results.drilldown = { projectId: bigProjectId, workspaceId: denseWorkspaceId, nativeId };
+    await page.screenshot({ path: path.join(output, 'native-cards-workspace.png') });
+    results.screenshots.push('native-cards-workspace.png');
 
-    await byId(page, `overview-native-logical-project:${bigProjectId}`).click();
-    await byId(page, `overview-native-workspace:${denseWorkspaceId}`).waitFor({ state: 'visible' });
-    await byId(page, `overview-native-workspace:${denseWorkspaceId}`).click();
-    await byId(page, `overview-native-agent:${workingId}`).waitFor({ state: 'visible' });
-    results.graphDrilldown = { projectId: bigProjectId, workspaceId: denseWorkspaceId, mode: 'spatial' };
-
-    await byId(page, `overview-native-agent:${workingId}`).click();
-    await byId(page, 'overview-selection').waitFor({ state: 'visible' });
+    await byId(page, `overview-agent:${nativeId}`).click();
+    await byId(page, 'overview-inspector-content').waitFor({ state: 'visible' });
+    assert.match(await byId(page, 'overview-inspector-content').innerText(), /containing managed agent/);
     await byId(page, 'overview-open-chat').click();
     const afterChat = await snapshot(page);
-    assert.deepEqual(afterChat.openedAgents.at(-1), { agentId: workingNode.managedAgentId, serverId: workingNode.hostId });
-    results.inspector = { selectedId: workingId, target: afterChat.openedAgents.at(-1) };
-    await page.screenshot({ path: path.join(output, 'native-spatial-inspector.png') });
-    results.screenshots.push('native-spatial-inspector.png');
+    assert.deepEqual(afterChat.openedAgents.at(-1), { agentId: nativeNode.managedAgentId, serverId: nativeNode.hostId });
+    results.nativeChat = afterChat.openedAgents.at(-1);
+    await page.screenshot({ path: path.join(output, 'native-cards-inspector.png') });
+    results.screenshots.push('native-cards-inspector.png');
     await byId(page, 'overview-details-close').click();
-    await byId(page, 'overview-selection').waitFor({ state: 'detached' });
+    await byId(page, 'overview-inspector-content').waitFor({ state: 'detached' });
+    results.inspectorFocus = await page.evaluate(() => document.activeElement?.id || document.activeElement?.getAttribute('data-testid') || 'native-non-DOM-focus');
 
     await byId(page, 'overview-back').click();
-    await byId(page, `overview-native-workspace:${denseWorkspaceId}`).waitFor({ state: 'visible' });
-    assert.equal(await byId(page, 'overview-operational').count(), 0, 'first Back remains Spatial at project');
+    await byId(page, 'overview-workspace-cards').waitFor({ state: 'visible' });
+    assert.equal(await byId(page, 'overview-native-graph').count(), 0, 'first Back remains Cards at project');
     await byId(page, 'overview-back').click();
-    await byId(page, `overview-native-logical-project:${bigProjectId}`).waitFor({ state: 'visible' });
-    assert.equal(await byId(page, 'overview-operational').count(), 0, 'second Back remains Spatial at fleet');
-    results.back = ['project/spatial', 'fleet/spatial'];
+    await byId(page, 'overview-project-cards').waitFor({ state: 'visible' });
+    assert.equal(await byId(page, 'overview-native-graph').count(), 0, 'second Back remains Cards at Projects');
+    results.back = ['project/Cards', 'Projects/Cards'];
+    await page.screenshot({ path: path.join(output, 'native-cards-back.png') });
+    results.screenshots.push('native-cards-back.png');
 
-    await byId(page, 'overview-view-switch').click();
-    results.returnOverview = await readableEvidence(page);
-    assert.ok(results.returnOverview.text[0].length > 0, 'explicit return restores readable task text');
-    assert.equal(results.returnOverview.canvasCount, 0, 'return to Overview has no canvas');
-    await page.screenshot({ path: path.join(output, 'native-return-overview.png') });
-    results.screenshots.push('native-return-overview.png');
     const final = await snapshot(page);
-    assert.equal(final.observerInstances, initial.observerInstances, 'default/switch/drilldown/return reuses one observer');
+    assert.equal(final.observerInstances, initial.observerInstances, 'Graph/Cards drilldown and Back reuse one observer');
     assert.equal(final.settingsCalls.filter(call => call.method === 'save').length, 0, 'native path writes no settings');
+    assert.deepEqual(results.errors, [], 'no browser page errors');
     results.final = {
       observerInstances: final.observerInstances,
       activeObservers: final.activeObservers,
-      settingsCalls: final.settingsCalls,
+      settingsWrites: final.settingsCalls.filter(call => call.method === 'save').length,
       openedAgents: final.openedAgents,
     };
     results.passed = true;
@@ -200,6 +220,7 @@ async function readableEvidence(page) {
     if (page) await page.screenshot({ path: path.join(output, 'native-screen-failure.png') }).catch(() => {});
   } finally {
     await browser?.close();
+    await fs.mkdir(output, { recursive: true });
     await fs.writeFile(path.join(output, 'native-screen-results.json'), JSON.stringify(results, null, 2));
     console.log(JSON.stringify(results, null, 2));
   }

@@ -45,84 +45,564 @@ async function sha256(file) {
 
 const inspectionMutationPattern = /^(?:create_agent_request|agent\.create\.request|send_agent_message_request|agent\.message\.send\.request|agent\.stop\.request|stop_agent_request|archive_agent_request|agent\.archive\.request|workspace\.clear_attention\.request|agent\.clear_attention\.request|permission_response|project\.grouping\.set\.request)$/;
 
-/** The candidate defaults to readable Overview. Legacy spatial checks opt in explicitly. */
-async function ensureSpatial(root, label = "Spatial view") {
-  const viewSwitch = root.getByTestId("overview-view-switch");
-  await viewSwitch.waitFor({ state: "visible" });
-  if (await viewSwitch.getAttribute("aria-label") === "Switch to Spatial view") await viewSwitch.click();
-  await root.getByTestId("overview-canvas-host").locator("canvas").waitFor({ state: "visible" });
-  assert.equal(await viewSwitch.getAttribute("aria-label"), "Switch to readable Overview", `${label} exposes return to readable Overview`);
+const settle = page => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+
+async function revealAndClick(page, locator, label = "Graph node") {
+  await locator.focus();
+  await waitFor(() => locator.evaluate(element => {
+    const rect = element.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0 && rect.left >= -0.5 && rect.right <= innerWidth + 0.5
+      && rect.top >= -0.5 && rect.bottom <= innerHeight + 0.5;
+  }), `${label} revealed in viewport`);
+  await locator.click();
 }
 
-/** Post-passive-gate checks on the actual default readable Overview surface. */
-async function checkDefaultReadableNavigation({ page, agents, approvalServerId, expectedHostLabel, output, browserRequests }) {
-  await page.getByTestId("overview-operational").waitFor({ state: "visible" });
-  assert.equal(await page.getByTestId("overview-view-switch").getAttribute("aria-label"), "Switch to Spatial view", "Default readable Overview before post-gate navigation");
-  await page.getByTestId("overview-task-list").waitFor({ state: "visible" });
-  await waitFor(async () => await page.locator('[data-testid^="overview-project-card:"]').count() === 7, "default readable project cards before post-gate navigation");
-  await waitFor(async () => await page.locator('[data-testid^="overview-agent:"]').count() > 0, "default readable task rows before post-gate navigation");
+async function controlSelected(locator) {
+  return locator.evaluate(element => {
+    for (const name of ["aria-selected", "aria-pressed", "aria-checked", "aria-current"]) {
+      const value = element.getAttribute(name);
+      if (value === "true" || value === "page") return true;
+    }
+    for (const name of ["data-selected", "data-active", "data-state"]) {
+      const value = element.getAttribute(name);
+      if (value === "true" || value === "active" || value === "on") return true;
+    }
+    return false;
+  });
+}
 
-  const findTrigger = page.getByTestId("overview-find");
-  await findTrigger.click();
-  const finder = page.getByTestId("overview-finder");
-  await finder.waitFor({ state: "visible" });
+async function assertRemovedOverviewControls(root, label) {
+  for (const id of [
+    "overview-view-switch", "overview-find", "overview-finder", "overview-finder-content",
+    "overview-fleet", "overview-relationships", "overview-pane:tasks", "overview-pane:context",
+  ]) {
+    assert.equal(await root.getByTestId(id).count(), 0, `${label}: removed control ${id} is absent`);
+  }
+  assert.equal(await root.locator('[data-testid^="overview-finder-result:"]').count(), 0, `${label}: no plugin Finder results`);
+  assert.equal(await root.locator('[data-testid^="overview-task-filter:"]').count(), 0, `${label}: legacy task filter controls are absent`);
+}
+
+async function assertGraphDefault(root, label) {
+  const graph = root.getByTestId("overview-view-graph");
+  const cards = root.getByTestId("overview-view-cards");
+  await graph.waitFor({ state: "visible" });
+  await cards.waitFor({ state: "visible" });
+  assert.equal(await controlSelected(graph), true, `${label}: Graph representation is selected`);
+  assert.equal(await controlSelected(cards), false, `${label}: Cards representation is not selected`);
+  await root.getByTestId("overview-canvas-host").locator("canvas").waitFor({ state: "visible" });
+  assert.equal(await root.getByTestId("overview-operational").count(), 0, `${label}: Graph does not mount Cards operational view`);
+  assert.equal(await root.getByTestId("overview-status-filter").count(), 0, `${label}: Status filter is Cards-only and absent in Graph`);
+  await assertRemovedOverviewControls(root, label);
+}
+
+async function ensureGraph(root, label = "Graph view") {
+  const graph = root.getByTestId("overview-view-graph");
+  const cards = root.getByTestId("overview-view-cards");
+  await graph.waitFor({ state: "visible" });
+  await cards.waitFor({ state: "visible" });
+  if (!(await controlSelected(graph))) await graph.click();
+  await root.getByTestId("overview-canvas-host").locator("canvas").waitFor({ state: "visible" });
+  assert.equal(await controlSelected(graph), true, `${label}: Graph selected`);
+  assert.equal(await controlSelected(cards), false, `${label}: Cards not selected`);
+  assert.equal(await root.getByTestId("overview-operational").count(), 0, `${label}: Cards view is not mounted`);
+  await assertRemovedOverviewControls(root, label);
+}
+
+async function ensureCards(root, label = "Cards view") {
+  const graph = root.getByTestId("overview-view-graph");
+  const cards = root.getByTestId("overview-view-cards");
+  await graph.waitFor({ state: "visible" });
+  await cards.waitFor({ state: "visible" });
+  if (!(await controlSelected(cards))) await cards.click();
+  await root.getByTestId("overview-operational").waitFor({ state: "visible" });
+  assert.equal(await controlSelected(cards), true, `${label}: Cards selected`);
+  assert.equal(await controlSelected(graph), false, `${label}: Graph not selected`);
+  assert.equal(await root.getByTestId("overview-canvas-host").count(), 0, `${label}: Graph canvas is not mounted in Cards`);
+  await assertRemovedOverviewControls(root, label);
+}
+
+async function graphReadableEvidence(page, label) {
+  const evidence = await page.evaluate(() => {
+    const host = document.querySelector('[data-testid="overview-canvas-host"]');
+    if (!host) return null;
+    const scaleOf = element => {
+      let x = 1, y = 1, current = element;
+      while (current && current !== host) {
+        const transform = getComputedStyle(current).transform;
+        if (transform && transform !== "none") {
+          try {
+            const matrix = new DOMMatrixReadOnly(transform);
+            const sx = Math.hypot(matrix.a, matrix.b), sy = Math.hypot(matrix.c, matrix.d);
+            if (sx > 0) x *= sx;
+            if (sy > 0) y *= sy;
+          } catch { /* ignore non-matrix values */ }
+        }
+        current = current.parentElement;
+      }
+      return { x, y };
+    };
+    const stats = values => {
+      if (!values.length) return { count: 0, min: null, p50: null, p95: null, max: null };
+      const sorted = [...values].sort((a, b) => a - b);
+      const at = fraction => sorted[Math.min(sorted.length - 1, Math.max(0, Math.ceil(sorted.length * fraction) - 1))];
+      return { count: sorted.length, min: sorted[0], p50: at(0.5), p95: at(0.95), max: sorted[sorted.length - 1] };
+    };
+    const nodes = [];
+    for (const button of host.querySelectorAll("[data-overview-id]")) {
+      const rawKind = button.dataset.overviewKind || "";
+      const kind = rawKind === "logical-project" ? "project" : rawKind;
+      const rect = button.getBoundingClientRect();
+      if (rect.width <= 0.01 || rect.height <= 0.01) continue;
+      const targetScale = scaleOf(button);
+      const localWidth = parseFloat(button.style.width) || (targetScale.x ? rect.width / targetScale.x : rect.width);
+      const localHeight = parseFloat(button.style.height) || (targetScale.y ? rect.height / targetScale.y : rect.height);
+      const children = [...button.children];
+      const glyph = children.find(child => child.tagName === "SPAN");
+      const image = button.querySelector("img");
+      const label = children[4];
+      const iconImage = kind === "project" && image && getComputedStyle(image).display !== "none" ? image : null;
+      const iconElement = iconImage ?? glyph;
+      let iconCss = null;
+      if (iconElement) {
+        const iconRect = iconElement.getBoundingClientRect();
+        if (iconRect.width > 0.01 && iconRect.height > 0.01) {
+          const iconScale = scaleOf(iconElement);
+          const localIconWidth = parseFloat(iconElement.style.width) || (iconScale.x ? iconRect.width / iconScale.x : iconRect.width);
+          const localIconHeight = parseFloat(iconElement.style.height) || (iconScale.y ? iconRect.height / iconScale.y : iconRect.height);
+          iconCss = Math.min(localIconWidth * iconScale.x, localIconHeight * iconScale.y);
+        }
+      }
+      let primaryFont = null, secondaryFont = null;
+      if (label) {
+        const labelStyle = getComputedStyle(label);
+        const labelRect = label.getBoundingClientRect();
+        if (labelStyle.display !== "none" && labelStyle.visibility !== "hidden" && Number(labelStyle.opacity) > 0
+          && labelRect.width > 0.01 && labelRect.height > 0.01 && (label.textContent || "").trim()) {
+          const pieces = label.childElementCount ? [...label.children].filter(piece => (piece.textContent || "").trim()) : [label];
+          const fonts = pieces.map(piece => (parseFloat(getComputedStyle(piece).fontSize) || 0) * scaleOf(piece).y);
+          primaryFont = fonts[0] ?? 0;
+          secondaryFont = fonts.length > 1 ? Math.min(...fonts.slice(1)) : null;
+        }
+      }
+      nodes.push({
+        id: button.dataset.overviewId, rawKind, kind, rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
+        iconCss, primaryFont, secondaryFont, labelText: label?.textContent ?? "",
+        targetCssMin: Math.min(rect.width, rect.height), targetLocalMin: Math.min(localWidth, localHeight),
+      });
+    }
+    const byKind = {};
+    for (const kind of [...new Set(nodes.map(node => node.kind))]) {
+      const list = nodes.filter(node => node.kind === kind);
+      byKind[kind] = {
+        count: list.length,
+        iconCssPx: stats(list.map(node => node.iconCss).filter(Number.isFinite)),
+        primaryFontPx: stats(list.map(node => node.primaryFont).filter(Number.isFinite)),
+        secondaryFontPx: stats(list.map(node => node.secondaryFont).filter(Number.isFinite)),
+        targetCssMinPx: stats(list.map(node => node.targetCssMin)),
+        targetLocalMinPx: stats(list.map(node => node.targetLocalMin)),
+      };
+    }
+    return { nodes, byKind };
+  });
+  assert.ok(evidence, `${label}: graph canvas host exists for readability measurement`);
+  const project = evidence.byKind.project, workspace = evidence.byKind.workspace, agent = evidence.byKind.agent, native = evidence.byKind["provider-subagent"];
+  assert.equal(project?.count, 7, `${label}: seven project roots measurable in Graph`);
+  assert.equal(workspace?.count, 14, `${label}: fourteen workspaces measurable in Graph`);
+  assert.equal(agent?.count, 18, `${label}: eighteen managed agents measurable in Graph`);
+  assert.ok(native?.count >= 3, `${label}: visible native subagent nodes measurable in Graph: ${JSON.stringify(evidence.byKind)}`);
+  assert.ok(project.iconCssPx.min >= 32, `${label}: project icon glyph/image is at least 32 CSS px: ${JSON.stringify(project.iconCssPx)}`);
+  assert.ok(agent.iconCssPx.min >= 28, `${label}: agent artwork is at least 28 CSS px: ${JSON.stringify(agent.iconCssPx)}`);
+  assert.ok(native.iconCssPx.min >= 24, `${label}: native subagent artwork is at least 24 CSS px: ${JSON.stringify(native.iconCssPx)}`);
+  assert.ok(project.primaryFontPx.min >= 14, `${label}: project primary label is at least 14 CSS px: ${JSON.stringify(project.primaryFontPx)}`);
+  assert.ok(workspace.primaryFontPx.min >= 14, `${label}: workspace primary label is at least 14 CSS px: ${JSON.stringify(workspace.primaryFontPx)}`);
+  if (workspace.secondaryFontPx.count) {
+    assert.ok(workspace.secondaryFontPx.min >= 12, `${label}: workspace secondary label is at least 12 CSS px: ${JSON.stringify(workspace.secondaryFontPx)}`);
+  }
+  for (const [kind, stats] of Object.entries(evidence.byKind)) {
+    assert.ok(stats.targetLocalMinPx.min >= 44, `${label}: ${kind} hit target reserves at least 44 CSS px: ${JSON.stringify(stats.targetLocalMinPx)}`);
+    assert.ok(stats.targetCssMinPx.min >= 44, `${label}: ${kind} rendered hit target is at least 44 CSS px at readable reset: ${JSON.stringify(stats.targetCssMinPx)}`);
+  }
+  return evidence;
+}
+
+async function graphRootGeometry(page) {
+  return page.evaluate(() => {
+    const host = document.querySelector('[data-testid="overview-canvas-host"]');
+    if (!host) return null;
+    const hostRect = host.getBoundingClientRect();
+    const roots = [...host.querySelectorAll('[data-overview-kind]')]
+      .filter(element => ["project", "logical-project"].includes(element.dataset.overviewKind))
+      .map(element => {
+        const rect = element.getBoundingClientRect();
+        return {
+          id: element.dataset.overviewId,
+          rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
+          inside: rect.x >= hostRect.x - 1 && rect.y >= hostRect.y - 1
+            && rect.x + rect.width <= hostRect.x + hostRect.width + 1
+            && rect.y + rect.height <= hostRect.y + hostRect.height + 1,
+        };
+      }).sort((a, b) => a.id.localeCompare(b.id));
+    return { host: { x: hostRect.x, y: hostRect.y, width: hostRect.width, height: hostRect.height }, roots };
+  });
+}
+
+async function checkGraphResetAndFitAll(page, { output, label }) {
+  const resetControl = page.locator('[data-overview-camera="reset"]');
+  const fitControl = page.locator('[data-overview-camera="fit-all"]');
+  await resetControl.waitFor({ state: "visible" });
+  await fitControl.waitFor({ state: "visible" });
+  for (const action of ["zoom-in", "zoom-out", "reset", "fit-all"]) {
+    const control = page.locator(`[data-overview-camera="${action}"]`);
+    const box = await control.boundingBox();
+    assert.ok(box && box.height >= 44 && box.width >= 44, `${label}: camera control ${action} is visible and >=44px`);
+  }
+  await resetControl.click();
+  await settle(page);
+  await delay(120);
+  const backBefore = await page.getByTestId("overview-back").count();
+  const readable = await graphReadableEvidence(page, `${label} readable reset`);
+  const resetGeometry = await graphRootGeometry(page);
+  assert.ok(resetGeometry?.roots.length === 7, `${label}: seven project roots at readable reset`);
+  await fitControl.click();
+  await delay(120);
+  await settle(page);
+  const fitGeometry = await graphRootGeometry(page);
+  assert.equal(fitGeometry?.roots.length, 7, `${label}: seven project roots at Fit all`);
+  assert.ok(fitGeometry.roots.every(root => root.inside), `${label}: explicit Fit all frames all project roots inside viewport: ${JSON.stringify(fitGeometry.roots.map(root => [root.id, root.inside]))}`);
+  const moved = fitGeometry.roots.some(root => {
+    const prior = resetGeometry.roots.find(item => item.id === root.id);
+    return !prior || ["x", "y", "width", "height"].some(key => Math.abs(root.rect[key] - prior.rect[key]) > 0.5);
+  });
+  assert.ok(moved, `${label}: Fit all changes orientation relative to readable Reset`);
+  if (output) await page.screenshot({ path: path.join(output, "graph-fit-all.png") });
+  await resetControl.click();
+  await delay(120);
+  await settle(page);
+  const restoredGeometry = await graphRootGeometry(page);
+  assert.equal(restoredGeometry?.roots.length, 7, `${label}: seven project roots after Reset`);
+  for (const root of resetGeometry.roots) {
+    const restored = restoredGeometry.roots.find(item => item.id === root.id);
+    assert.ok(restored, `${label}: project root ${root.id} restored after Reset`);
+    for (const key of ["x", "y", "width", "height"]) {
+      assert.ok(Math.abs(root.rect[key] - restored.rect[key]) <= 1,
+        `${label}: Reset restores readable root ${root.id} ${key}: ${root.rect[key]} -> ${restored.rect[key]}`);
+    }
+  }
+  const readableAgain = await graphReadableEvidence(page, `${label} readable reset restored`);
+  assert.equal(await page.getByTestId("overview-back").count(), backBefore, `${label}: Reset and Fit all add no history`);
+  if (output) await page.screenshot({ path: path.join(output, "graph-readable-reset.png") });
+  return { readable, readableAgain, resetGeometry, fitGeometry, restoredGeometry };
+}
+
+async function checkHostSearchFromOverview(page, output) {
+  const screen = page.getByTestId("overview-screen");
+  await screen.waitFor({ state: "visible" });
+  assert.equal(await page.getByTestId("overview-find").count(), 0, "No plugin Find trigger remains");
+  assert.equal(await page.getByTestId("overview-finder-content").count(), 0, "No plugin Finder content remains");
+  const platform = await page.evaluate(() => navigator.platform || "");
+  const isMac = /Mac|iPhone|iPad/i.test(platform);
+  const combo = isMac ? "Meta+K" : "Control+K";
+  // The host installs its own early window shortcut listener and may stop
+  // further propagation. Keep the observer in an init script so it registers
+  // before the host app on every document.
+  await page.evaluate(() => { window.__overviewHostSearchKeys = []; });
+  const ordinaryControl = page.getByTestId("overview-view-graph");
+  await ordinaryControl.focus();
+  await page.keyboard.press(combo);
+  const panel = page.getByTestId("command-center-panel");
+  await panel.waitFor({ state: "visible", timeout: 30_000 });
+  const input = page.getByTestId("command-center-input");
+  await input.waitFor({ state: "visible" });
   await waitFor(() => page.evaluate(() => {
     const active = document.activeElement;
-    const input = document.querySelector('[data-testid="overview-finder"]');
-    return !!active && !!input && (active === input || input.contains(active));
-  }), "Finder host Modal focuses its search input");
+    const hostInput = document.querySelector('[data-testid="command-center-input"]');
+    const hostPanel = document.querySelector('[data-testid="command-center-panel"]');
+    return !!active && !!hostPanel && (hostPanel === active || hostPanel.contains(active) || active === hostInput);
+  }), "Actual host search panel receives focus");
+  await input.fill("Workspace 1");
+  await waitFor(async () => (await panel.innerText()).includes("Workspace 1"), "Actual host search finds fixture workspace");
+  const keyEvents = await page.evaluate(() => window.__overviewHostSearchKeys);
+  assert.ok(keyEvents.length > 0, "Ctrl/Cmd+K keydown reached the actual host from an ordinary Overview control");
+  assert.equal(await page.getByTestId("overview-finder-content").count(), 0, "Host search does not use a plugin Finder wrapper");
+  if (output) await page.screenshot({ path: path.join(output, "host-search.png") });
   await page.keyboard.press("Escape");
-  await waitFor(async () => await page.getByTestId("overview-finder-content").count() === 0, "Finder host Modal closes on Escape");
-  await waitFor(() => page.evaluate(() => {
-    const active = document.activeElement;
-    return active?.id === "overview-find" || active?.getAttribute("data-testid") === "overview-find";
-  }), "Finder host Modal close restores focus to the Find trigger");
-  await page.screenshot({ path: path.join(output, "default-modal-focus.png") });
+  await panel.waitFor({ state: "hidden" });
+  assert.ok(await screen.isVisible(), "Overview remains visible after closing host search");
 
-  // Wide default Overview: task-row Enter opens the inspector, and Escape returns focus to that row.
+  let sidebarSearch = { available: false };
+  const sidebarButton = page.getByTestId("sidebar-search").first();
+  if (await sidebarButton.count() > 0 && await sidebarButton.isVisible()) {
+    await sidebarButton.click();
+    await panel.waitFor({ state: "visible", timeout: 30_000 });
+    await input.waitFor({ state: "visible" });
+    await input.fill("Workspace 1");
+    await waitFor(async () => (await panel.innerText()).includes("Workspace 1"), "Host sidebar Search opens the actual search results");
+    sidebarSearch = { available: true, opened: true, queryResults: true };
+    await page.keyboard.press("Escape");
+    await panel.waitFor({ state: "hidden" });
+  }
+
+  let editableProbe = { available: false };
+  const projectFilter = page.getByTestId("overview-project-filter");
+  if (await projectFilter.count() > 0 && await projectFilter.isVisible()) {
+    await projectFilter.click();
+    const searchInput = page.getByTestId("overview-project-filter-search");
+    if (await searchInput.count() > 0 && await searchInput.isVisible()) {
+      await searchInput.focus();
+      await page.evaluate(() => { window.__overviewHostSearchKeys = []; });
+      await page.keyboard.press(combo);
+      await delay(250);
+      const opened = await panel.isVisible().catch(() => false);
+      if (opened) {
+        await page.keyboard.press("Escape");
+        await panel.waitFor({ state: "hidden" });
+      }
+      assert.equal(await page.getByTestId("overview-finder-content").count(), 0, "Ctrl/Cmd+K from an editable field never opens a plugin Finder");
+      const events = await page.evaluate(() => window.__overviewHostSearchKeys);
+      editableProbe = { available: true, hostOpened: opened, events };
+      if (await searchInput.isVisible().catch(() => false) && await projectFilter.isVisible().catch(() => false)) {
+        await projectFilter.click();
+        await delay(100);
+      }
+    } else if (await projectFilter.isVisible().catch(() => false)) {
+      await projectFilter.click();
+    }
+  }
+  assert.equal(await page.getByTestId("overview-view-graph").isVisible(), true, "Overview Graph remains available after host search checks");
+  return { platform, combo, openedFromOrdinaryControl: true, inputFocused: true, queryResults: true, keyEvents, sidebarSearch, editableProbe, pluginFinderAbsent: true };
+}
+
+/** Post-passive-gate checks on fresh Graph default, Cards, host search and exact chat. */
+async function checkDefaultGraphNavigation({ page, agents, approvalServerId, output, browserRequests, projectIds, workspaces, denseWorkspace, nativeFixtureCount, denseWorkspaceExpectedAgents }) {
+  await page.getByTestId("overview-screen").waitFor({ state: "visible" });
+  await assertGraphDefault(page, "Post-gate fresh default Graph");
+  // A page navigation requests the delayed native roster fresh. Wait for the
+  // full fixture inventory before measuring readable graph node classes.
+  await waitFor(async () => (await page.getByTestId("overview-scope-counts").innerText()).includes(`${nativeFixtureCount} subagents`),
+    "post-gate default Graph receives full native fixture inventory");
+  await waitFor(async () => await page.locator('[data-overview-kind="provider-subagent"]').count() >= 3,
+    "post-gate default Graph renders visible native subagent nodes");
+  await settle(page);
+  const graphNavigation = await checkGraphResetAndFitAll(page, { output, label: "Post-gate default Graph" });
+  const hostSearch = await checkHostSearchFromOverview(page, output);
+  await assertGraphDefault(page, "Graph after host search");
+
+  const requestsBeforeInspection = browserRequests.length;
+  const serverId = approvalServerId;
+  const projectDisplayId = id => `${encodeURIComponent(serverId)}:project:${encodeURIComponent(id)}`;
+  const workspaceDisplayId = id => `${encodeURIComponent(serverId)}:workspace:${encodeURIComponent(id)}`;
+  const agentDisplayId = id => `${encodeURIComponent(serverId)}:agent:${encodeURIComponent(id)}`;
+  const projectCardLocator = page.locator('[data-testid^="overview-project-card:"]');
+
+  await page.getByTestId("overview-view-cards").click();
+  await page.getByTestId("overview-operational").waitFor({ state: "visible" });
+  assert.equal(await controlSelected(page.getByTestId("overview-view-cards")), true, "Cards control is selected");
+  assert.equal(await controlSelected(page.getByTestId("overview-view-graph")), false, "Graph control is not selected in Cards");
+  assert.equal(await page.getByTestId("overview-canvas-host").count(), 0, "Cards does not mount Graph canvas");
+  await assertRemovedOverviewControls(page, "Cards root");
+  await waitFor(async () => await projectCardLocator.count() === 7, "seven project cards at Cards root");
+  assert.equal(await page.locator('[data-testid="overview-task-list"]:visible').count(), 0, "Cards root is a full-width project grid without a permanent task list");
+  const cardsLayout = await page.evaluate(() => {
+    const functional = document.querySelector('[data-testid="overview-operational"]');
+    const cards = [...document.querySelectorAll('[data-testid^="overview-project-card:"]')];
+    if (!functional || !cards.length) return null;
+    const rootRect = functional.getBoundingClientRect();
+    const left = Math.min(...cards.map(card => card.getBoundingClientRect().left));
+    const right = Math.max(...cards.map(card => card.getBoundingClientRect().right));
+    const xs = new Set(cards.map(card => Math.round(card.getBoundingClientRect().left)));
+    return { rootWidth: rootRect.width, cardSpan: right - left, columns: xs.size };
+  });
+  assert.ok(cardsLayout && cardsLayout.rootWidth > 0 && cardsLayout.cardSpan >= cardsLayout.rootWidth * 0.7,
+    `Cards root uses full-width grid: ${JSON.stringify(cardsLayout)}`);
+  const projectTitleFontPx = await projectCardLocator.evaluateAll((cards, names) => cards.map(card => {
+    const leaves = [...card.querySelectorAll("*")].filter(element => element.children.length === 0 && (element.textContent || "").trim());
+    const title = leaves.find(element => names.includes((element.textContent || "").trim()));
+    return title ? parseFloat(getComputedStyle(title).fontSize) || 0 : 0;
+  }), ["Projects", "Public renamed", "private", "private-web", "private-infra", "private-dev", "public-dev"]);
+  assert.equal(projectTitleFontPx.length, 7);
+  assert.ok(projectTitleFontPx.every(size => size >= 14), `Cards project names are 14px+: ${JSON.stringify(projectTitleFontPx)}`);
+
+  const readProjectCards = () => projectCardLocator.evaluateAll(cards => cards.map(card => ({
+    testId: card.getAttribute("data-testid"), label: card.getAttribute("aria-label"), text: card.innerText,
+  })));
+  const cardsBeforeFilter = await readProjectCards();
+  const scopeCountsBeforeFilter = await page.getByTestId("overview-scope-counts").innerText();
+  const statusTrigger = page.getByTestId("overview-status-filter");
+  await statusTrigger.waitFor({ state: "visible" });
+  await statusTrigger.click();
+  for (const value of ["all", "errors", "needs-input", "working", "unread", "waiting"]) {
+    await page.getByTestId(`overview-status-filter:${value}`).waitFor({ state: "visible" });
+  }
+  await page.getByTestId("overview-status-filter:errors").click();
+  await delay(120);
+  await settle(page);
+  const cardsAfterErrors = await readProjectCards();
+  assert.ok(cardsAfterErrors.length < cardsBeforeFilter.length, `Errors filter affects project cards in context: ${cardsBeforeFilter.length} -> ${cardsAfterErrors.length}`);
+  assert.equal(await page.getByTestId("overview-scope-counts").innerText(), scopeCountsBeforeFilter, "Status filter does not change total counts");
+  if (await page.getByTestId("overview-status-filter:all").isVisible().catch(() => false)) {
+    // Choice menu may remain open after selection on some layouts.
+  } else {
+    await statusTrigger.click();
+  }
+  await page.getByTestId("overview-status-filter:all").click();
+  await delay(120);
+  await settle(page);
+  await waitFor(async () => (await projectCardLocator.count()) === 7, "Status filter All restores seven project cards");
+  assert.deepEqual(await readProjectCards(), cardsBeforeFilter, "Resetting status filter restores project cards");
+  assert.equal(await page.getByTestId("overview-scope-counts").innerText(), scopeCountsBeforeFilter, "Resetting status filter preserves total counts");
+  const statusEvidence = { choices: ["all", "errors", "needs-input", "working", "unread", "waiting"], filteredCards: cardsAfterErrors.length, totalUnchanged: true };
+
+  const backBeforeViewSwitch = await page.getByTestId("overview-back").count();
+  await page.getByTestId("overview-view-graph").click();
+  await assertGraphDefault(page, "Graph after Cards root");
+  assert.equal(await page.getByTestId("overview-back").count(), backBeforeViewSwitch, "Cards->Graph adds no history");
+  await page.getByTestId("overview-view-cards").click();
+  await page.getByTestId("overview-operational").waitFor({ state: "visible" });
+  assert.equal(await controlSelected(page.getByTestId("overview-view-cards")), true, "Cards selected after returning");
+  assert.equal(await page.getByTestId("overview-back").count(), backBeforeViewSwitch, "Graph->Cards adds no history");
+  await waitFor(async () => await projectCardLocator.count() === 7, "Cards root project cards after view round-trip");
+
+  const denseProjectCard = page.getByTestId(`overview-project-card:${projectDisplayId(projectIds[0])}`);
+  await denseProjectCard.waitFor({ state: "visible" });
+  await denseProjectCard.click();
+  await waitFor(async () => await page.locator('[data-testid^="overview-workspace-card:"]').count() === 4, "project card drill shows four host-labelled workspace cards");
+  const workspaceCards = page.locator('[data-testid^="overview-workspace-card:"]');
+  const workspaceTexts = await workspaceCards.allInnerTexts();
+  const workspaceLabels = await workspaceCards.evaluateAll(cards => cards.map(card => card.getAttribute("aria-label") || ""));
+  assert.ok(workspaceLabels.every(label => /(?:^|\. )Host:\s*\S+/.test(label)), `Workspace card accessible labels name the owning host: ${JSON.stringify(workspaceLabels)}`);
+  const workspaceContainerText = await page.getByTestId("overview-workspace-cards").innerText();
+  assert.equal(await projectCardLocator.count(), 0, "Project workspace drill replaces root project cards");
+  const denseWorkspaceCard = page.getByTestId(`overview-workspace-card:${workspaceDisplayId(denseWorkspace.workspaceId)}`);
+  await denseWorkspaceCard.waitFor({ state: "visible" });
+  await denseWorkspaceCard.click();
+  await page.getByTestId("overview-task-list").waitFor({ state: "visible" });
+  await waitFor(async () => await page.locator('[data-testid^="overview-agent:"]').count() > 0, "workspace contains virtualized agent rows");
+  assert.equal(await page.locator('[data-testid^="overview-workspace-card:"]').count(), 0, "Workspace drill replaces workspace cards");
+  assert.equal(await projectCardLocator.count(), 0, "Workspace task list has no unrelated project cards beside it");
+  const taskRowLocator = page.locator('[data-testid^="overview-agent:"]');
+  const taskTitleFontPx = await taskRowLocator.evaluateAll(rows => rows.map(row => {
+    const leaves = [...row.querySelectorAll("*")].filter(element => element.children.length === 0 && (element.textContent || "").trim());
+    const title = leaves.find(element => (element.textContent || "").trim().startsWith("Acceptance agent"))
+      ?? leaves.find(element => ["600", "700", "bold"].includes(getComputedStyle(element).fontWeight));
+    return title ? parseFloat(getComputedStyle(title).fontSize) || 0 : 0;
+  }));
+  assert.ok(taskTitleFontPx.length > 0 && taskTitleFontPx.every(size => size >= 14), `Cards task row names are 14px+: ${JSON.stringify(taskTitleFontPx)}`);
+  const initialTaskText = await taskRowLocator.first().innerText();
+  const hostLabelMatch = initialTaskText.match(/^Host:\s*([^·\r\n]+?)\s*(?=·|$)/m);
+  assert.ok(hostLabelMatch, `Cards task rows show the owning host: ${JSON.stringify(initialTaskText)}`);
+  const localHostLabel = hostLabelMatch[1].trim();
+  assert.ok(workspaceLabels.some(label => label.includes(`Host: ${localHostLabel}`)), "Workspace cards name the same owning host");
+  assert.ok(workspaceContainerText.includes(localHostLabel), "Workspace group heading shows the same owning host");
+
+  const rowsBeforeFilter = await taskRowLocator.count();
+  const scopeCountsInWorkspace = await page.getByTestId("overview-scope-counts").innerText();
+  await page.getByTestId("overview-status-filter").click();
+  await page.getByTestId("overview-status-filter:errors").click();
+  await delay(120);
+  await settle(page);
+  const rowsAfterFilter = await page.locator('[data-testid^="overview-agent:"]').count();
+  assert.ok(rowsAfterFilter < rowsBeforeFilter, `Status filter affects workspace rows in context: ${rowsBeforeFilter} -> ${rowsAfterFilter}`);
+  assert.equal(await page.getByTestId("overview-scope-counts").innerText(), scopeCountsInWorkspace, "Workspace status filter leaves total counts unchanged");
+  if (!(await page.getByTestId("overview-status-filter:all").isVisible().catch(() => false))) await page.getByTestId("overview-status-filter").click();
+  await page.getByTestId("overview-status-filter:all").click();
+  await delay(120);
+  await settle(page);
+  await waitFor(async () => {
+    const rows = page.locator('[data-testid^="overview-agent:"]');
+    const count = await rows.count();
+    if (count <= rowsAfterFilter) return false;
+    const operationalText = await page.getByTestId("overview-operational").innerText();
+    const totalLine = `${denseWorkspaceExpectedAgents} agents`;
+    if (!operationalText.split(/\r?\n/).includes(totalLine)) return false;
+    return rows.evaluateAll(elements => elements.some(element => (element.innerText || "").includes("Acceptance agent 1.1")));
+  }, "Workspace status filter All restores matching identities and known source total");
+  const rowsAfterAll = await page.locator('[data-testid^="overview-agent:"]').count();
+
   const firstTask = page.locator('[data-testid^="overview-agent:"]').first();
   const firstTaskId = await firstTask.getAttribute("id");
-  assert.ok(firstTaskId?.startsWith("overview-agent-"), "Default task row exposes its stable focus ID");
+  assert.ok(firstTaskId?.startsWith("overview-agent-"), "Cards task row exposes stable focus ID");
   await firstTask.focus();
   await page.keyboard.press("Enter");
   await page.getByTestId("overview-inspector").waitFor({ state: "visible" });
   await waitFor(() => page.evaluate(() => document.activeElement?.getAttribute("data-testid") === "overview-details-close"),
-    "Wide inspector Enter opens with Close focused");
-  await page.screenshot({ path: path.join(output, "default-wide-inspector-keyboard.png") });
+    "Cards inspector Enter opens with Close focused");
+  if (output) await page.screenshot({ path: path.join(output, "default-cards-inspector-keyboard.png") });
   await page.keyboard.press("Escape");
   await page.getByTestId("overview-inspector").waitFor({ state: "hidden" });
   await waitFor(() => page.evaluate(id => document.activeElement?.id === id, firstTaskId),
-    "Wide inspector Escape returns focus to the originating task row");
+    "Cards inspector Escape returns focus to originating task row");
 
   const namedAgent = agents[0];
-  assert.ok(namedAgent.workspaceId, "Default Overview chat target has a real workspace");
-  const namedAgentId = `${encodeURIComponent(approvalServerId)}:agent:${encodeURIComponent(namedAgent.id)}`;
-  await findTrigger.click();
-  await finder.waitFor({ state: "visible" });
-  await finder.fill("Acceptance agent 1.1");
-  const result = page.getByTestId(`overview-finder-result:${namedAgentId}`);
-  await result.waitFor({ state: "visible" });
-  const resultLabel = await result.getAttribute("aria-label");
-  await result.click();
+  assert.ok(namedAgent.workspaceId, "Cards named agent has a real workspace");
+  const namedAgentId = agentDisplayId(namedAgent.id);
+  const namedRow = page.getByTestId(`overview-agent:${namedAgentId}`);
+  await namedRow.waitFor({ state: "visible" });
+  await namedRow.click();
   await page.getByTestId("overview-inspector").waitFor({ state: "visible" });
+  const inspectorText = await page.getByTestId("overview-inspector").innerText();
+  assert.ok(inspectorText.includes("Acceptance agent 1.1"), "Actual task row reveals the named agent in the inspector");
   const openChat = page.getByTestId("overview-open-chat");
   await openChat.waitFor({ state: "visible" });
   const openChatLabel = await openChat.getAttribute("aria-label");
-  assert.equal(openChatLabel, `Open chat on ${expectedHostLabel}`, "Actual default Overview Open chat names the correct host");
-  const requestsBefore = browserRequests.length;
-  await openChat.click();
+  assert.equal(openChatLabel, `Open chat on ${localHostLabel}`, "Cards Inspector Open chat names the owning host");
+  const inspectionRequests = browserRequests.slice(requestsBeforeInspection);
+  assert.deepEqual(inspectionRequests.filter(type => inspectionMutationPattern.test(type)), [],
+    "Graph/Cards inspection, filters and representation switches do not mutate Overview data");
+
+  const backBeforeSelectionSwitch = await page.getByTestId("overview-back").count();
+  await page.getByTestId("overview-view-graph").click();
+  await assertGraphDefault(page, "Graph preserving Cards selection");
+  assert.equal(await page.getByTestId("overview-back").count(), backBeforeSelectionSwitch, "Switching selected workspace to Graph adds no history");
+  await page.getByTestId("overview-selection").waitFor({ state: "visible" });
+  assert.ok((await page.getByTestId("overview-selection").innerText()).includes("Acceptance agent 1.1"), "Graph preserves Cards selected agent");
+  await page.getByTestId("overview-view-cards").click();
+  await page.getByTestId("overview-operational").waitFor({ state: "visible" });
+  assert.equal(await controlSelected(page.getByTestId("overview-view-cards")), true, "Cards selected after Graph round-trip");
+  assert.equal(await page.getByTestId("overview-back").count(), backBeforeSelectionSwitch, "Switching selection back to Cards adds no history");
+  await page.getByTestId("overview-task-list").waitFor({ state: "visible" });
+  await page.getByTestId("overview-inspector").waitFor({ state: "visible" });
+  assert.ok((await page.getByTestId("overview-inspector").innerText()).includes("Acceptance agent 1.1"), "Cards preserves workspace scope and inspector selection");
+  assert.equal(await page.locator('[data-testid^="overview-agent:"]:visible').count() > 0, true, "Cards workspace task list remains visible after view round-trip");
+
+  const projectsReturn = page.getByTestId("overview-projects");
+  await projectsReturn.waitFor({ state: "visible" });
+  await projectsReturn.click();
+  await waitFor(async () => await projectCardLocator.count() === 7, "overview-projects returns to all-project grid");
+  await page.getByTestId("overview-task-list").waitFor({ state: "hidden" }).catch(() => {});
+  assert.equal(await page.locator('[data-testid="overview-task-list"]:visible').count(), 0, "overview-projects leaves the task list");
+  assert.equal(await page.locator('[data-testid^="overview-workspace-card:"]').count(), 0, "overview-projects closes workspace scope");
+  if (output) await page.screenshot({ path: path.join(output, "default-cards.png") });
+
+  await denseProjectCard.waitFor({ state: "visible" });
+  await denseProjectCard.click();
+  await denseWorkspaceCard.waitFor({ state: "visible" });
+  await denseWorkspaceCard.click();
+  await page.getByTestId("overview-task-list").waitFor({ state: "visible" });
+  await namedRow.waitFor({ state: "visible" });
+  await namedRow.click();
+  await page.getByTestId("overview-inspector").waitFor({ state: "visible" });
+  await page.getByTestId("overview-open-chat").waitFor({ state: "visible" });
+  const requestsBeforeChat = browserRequests.length;
+  await page.getByTestId("overview-open-chat").click();
   await page.waitForURL(url => url.pathname.includes(`/h/${approvalServerId}/`)
     && decodeURIComponent(url.pathname).includes(`/workspace/${namedAgent.workspaceId}`));
   const openChatUrl = page.url();
-  assert.ok(!browserRequests.slice(requestsBefore).some(type => /(?:clear_attention|project\.grouping\.set\.request)/.test(type)),
-    "Default Overview Open chat does not clear attention or change grouping");
+  assert.ok(!browserRequests.slice(requestsBeforeChat).some(type => /(?:clear_attention|project\.grouping\.set\.request)/.test(type)),
+    "Cards Open chat does not clear attention or change grouping");
   const evidence = {
-    resultLabel, openChatLabel, openChatUrl, correctHostTarget: true,
-    modal: { type: "finder-host", inputFocused: true, escapeClosed: true, focusRestored: true },
-    wideInspectorKeyboard: { rowId: firstTaskId, enterOpened: true, closeFocused: true, escapeReturnedToRow: true },
+    graph: graphNavigation, hostSearch,
+    cards: {
+      rootCards: 7, projectTitleFontPx, layout: cardsLayout, statusFilter: statusEvidence,
+      workspaceCards: workspaceTexts, workspaceLabels, taskRows: taskTitleFontPx.length, taskTitleFontPx,
+      hostLabel: localHostLabel, rowsBeforeFilter, rowsAfterFilter, rowsAfterAll,
+      wideInspectorKeyboard: { rowId: firstTaskId, enterOpened: true, closeFocused: true, escapeReturnedToRow: true },
+      namedAgentId, inspectorOpenChatLabel: openChatLabel, openChatUrl,
+      scopePreservedAcrossViews: true, selectionPreservedAcrossViews: true, noHistoryOnViewChanges: true,
+      allProjectsReturn: true,
+    },
     attentionAndGroupingPreserved: true,
   };
-  fs.writeFileSync(path.join(output, "default-overview-navigation.json"), JSON.stringify(evidence, null, 2));
+  if (output) fs.writeFileSync(path.join(output, "default-overview-navigation.json"), JSON.stringify(evidence, null, 2));
   return evidence;
 }
 
@@ -149,47 +629,88 @@ async function checkRollbackCoexistence({ client, page, state, payload, baseline
     assert.equal(item.path, directory);
     assert.ok((await client.getPluginCatalog()).some(entry => entry.id === "overview" && entry.clientBundle), "Selected plugin publishes its client bundle");
   };
+  const reloadAndOpenOverview = async label => {
+    await page.reload();
+    await page.waitForFunction(() => !!document.querySelector('[data-testid="plugin-execution-approval"]')
+      || [...document.querySelectorAll('[role="button"]')].some(element =>
+        (element.getAttribute("aria-label") || element.textContent || "").trim() === "Overview"), null, { timeout: 30_000 });
+    const sheet = page.getByTestId("plugin-execution-approval");
+    if (await sheet.isVisible().catch(() => false)) {
+      const text = await sheet.innerText();
+      assert.match(text, /changed plugin code/i, `${label}: changed source requires explicit approval`);
+      await sheet.getByRole("button", { name: "Allow", exact: true }).click();
+      await sheet.waitFor({ state: "hidden", timeout: 30_000 });
+    }
+    await page.getByRole("button", { name: "Overview", exact: true }).click();
+  };
   await select(baseline);
   assert.deepEqual(fs.readFileSync(appearanceFile), beforeAppearance, "Prior plugin preserves unrelated appearance bytes");
   assert.deepEqual(fs.readFileSync(visibilityFile), beforeVisibility, "Prior plugin preserves the unknown visibility document");
   assert.deepEqual((await read("appearance")).values, savedAppearance.values, "Prior plugin can read the saved appearance");
-  await page.reload();
-  await page.getByRole("button", { name: "Overview", exact: true }).click();
+  await reloadAndOpenOverview("rollback predecessor");
   // React Navigation can retain an offscreen prior route. Verify exactly one
   // visible surface and scope the rollback checks to that actual surface.
   const priorScreen = page.locator('[data-testid="overview-screen"]:visible');
   await waitFor(async () => await priorScreen.count() === 1, "one visible prior Overview surface");
-  await priorScreen.getByTestId("overview-canvas-host").locator("canvas").waitFor({ state: "visible" });
-  // Detect the feature boundary rather than inferring it from a version string.
-  assert.equal(await priorScreen.getByTestId("overview-view-switch").count(), 0, "Prior plugin has no view switch and remains default Spatial");
-  assert.equal(await priorScreen.getByTestId("overview-operational").count(), 0, "Prior plugin has no readable Overview surface");
-  assert.equal(await priorScreen.getByTestId("overview-visibility").count(), 0, "Prior plugin has no candidate visibility control");
+  const priorOldSwitch = await priorScreen.getByTestId("overview-view-switch").count();
+  const priorReadable = await priorScreen.getByTestId("overview-operational").count() > 0;
+  assert.equal(await priorScreen.getByTestId("overview-view-graph").count(), 0, "Prior plugin has no direct Graph control");
+  assert.equal(await priorScreen.getByTestId("overview-view-cards").count(), 0, "Prior plugin has no direct Cards control");
+  let priorSurface;
+  if (priorOldSwitch > 0) {
+    assert.equal(priorReadable, true, "0.14 predecessor defaults to readable Overview with the old view switch");
+    await priorScreen.getByTestId("overview-view-switch").waitFor({ state: "visible" });
+    assert.equal(await priorScreen.getByTestId("overview-view-switch").getAttribute("aria-label"), "Switch to Spatial view", "Predecessor old switch identifies readable default");
+    assert.equal(await priorScreen.getByTestId("overview-canvas-host").count(), 0, "Predecessor readable default does not mount canvas");
+    await waitFor(async () => await priorScreen.locator('[data-testid^="overview-project-card:"]').count() >= 7,
+      "predecessor readable project cards");
+    await waitFor(async () => await priorScreen.locator('[data-testid^="overview-agent:"]').count() > 0,
+      "predecessor readable task rows");
+    priorSurface = "readable-default-old-switch";
+  } else {
+    await priorScreen.getByTestId("overview-canvas-host").locator("canvas").waitFor({ state: "visible" });
+    assert.equal(priorReadable, false, "Legacy predecessor defaults to Spatial graph");
+    priorSurface = "legacy-spatial";
+  }
+  assert.equal(await priorScreen.getByTestId("overview-visibility").count(), 0, "Prior plugin has no removed visibility control");
   await page.screenshot({ path: path.join(output, "rollback-prior.png") });
   await select(payload);
   assert.deepEqual(fs.readFileSync(appearanceFile), beforeAppearance, "Candidate reselection preserves appearance bytes");
   assert.deepEqual(fs.readFileSync(visibilityFile), beforeVisibility, "Candidate reselection preserves visibility bytes");
   assert.deepEqual((await read("appearance")).values, savedAppearance.values);
-  await page.reload();
-  await page.getByRole("button", { name: "Overview", exact: true }).click();
+  await reloadAndOpenOverview("rollback candidate");
   const candidateScreen = page.locator('[data-testid="overview-screen"]:visible');
   await waitFor(async () => await candidateScreen.count() === 1, "one visible candidate Overview surface");
-  const candidateSwitch = candidateScreen.getByTestId("overview-view-switch");
-  await candidateSwitch.waitFor({ state: "visible" });
-  assert.equal(await candidateSwitch.getAttribute("aria-label"), "Switch to Spatial view", "Candidate defaults to readable Overview");
+  await assertGraphDefault(candidateScreen, "Rollback candidate default Graph");
+  assert.equal(await candidateScreen.getByTestId("overview-view-switch").count(), 0, "Candidate removes old view switch");
+  await candidateScreen.getByTestId("overview-view-cards").click();
   await candidateScreen.getByTestId("overview-operational").waitFor({ state: "visible" });
-  assert.equal(await candidateScreen.getByTestId("overview-canvas-host").count(), 0, "Candidate default readable Overview does not mount the spatial canvas");
-  await waitFor(async () => await candidateScreen.locator('[data-testid^="overview-project-card:"]').count() >= 7,
-    "candidate default readable project cards after reselection");
-  await waitFor(async () => await candidateScreen.locator('[data-testid^="overview-agent:"]').count() > 0,
-    "candidate default readable task rows after reselection");
+  const candidateProjectCards = candidateScreen.locator('[data-testid^="overview-project-card:"]');
+  await waitFor(async () => await candidateProjectCards.count() >= 7,
+    "candidate Cards project grid after reselection");
+  assert.equal(await candidateScreen.locator('[data-testid="overview-task-list"]:visible').count(), 0,
+    "candidate Cards root has no global task list after reselection");
+  assert.equal(await candidateScreen.locator('[data-testid^="overview-agent:"]:visible').count(), 0,
+    "candidate Cards root has no global agent rows after reselection");
   await page.screenshot({ path: path.join(output, "rollback-candidate-readable.png") });
-  await ensureSpatial(candidateScreen, "rollback candidate");
+  // New Cards keeps the full-width project grid at root; drill one project and
+  // workspace to confirm restored rows remain reachable after rollback.
+  await candidateProjectCards.filter({ hasText: "Projects" }).first().click();
+  await candidateScreen.getByTestId("overview-workspace-cards").waitFor({ state: "visible" });
+  await waitFor(async () => await candidateScreen.locator('[data-testid^="overview-workspace-card:"]').count() > 0,
+    "candidate Cards workspace cards after reselection");
+  await candidateScreen.locator('[data-testid^="overview-workspace-card:"]').first().click();
+  await candidateScreen.getByTestId("overview-task-list").waitFor({ state: "visible" });
+  await waitFor(async () => await candidateScreen.locator('[data-testid^="overview-agent:"]').count() > 0,
+    "candidate Cards task rows after reselection");
+  await page.screenshot({ path: path.join(output, "rollback-candidate-workspace.png") });
+  await ensureGraph(candidateScreen, "rollback candidate Graph");
   assert.equal(await candidateScreen.getByTestId("overview-visibility").count(), 0, "Candidate does not expose the removed visibility control");
-  await page.screenshot({ path: path.join(output, "rollback-candidate.png") });
+  await page.screenshot({ path: path.join(output, "rollback-candidate-graph.png") });
   return { prior, appearance: savedAppearance.values,
     appearanceSha256: createHash("sha256").update(beforeAppearance).digest("hex"),
     visibilitySha256: createHash("sha256").update(beforeVisibility).digest("hex"),
-    featureSwitch: { predecessor: false, candidate: true }, candidateDefaultReadable: true };
+    featureSwitch: { predecessor: priorSurface, candidate: "graph-default-direct-controls" }, candidateDefaultGraph: true };
 }
 
 async function assistantMessageText(message) {
@@ -200,119 +721,153 @@ async function assistantMessageText(message) {
   });
 }
 
-async function checkArchiveRefit({ page, client, overviewUrl, workspaceId, agents, nativeCounts, output }) {
+async function checkArchiveRefit({ page, client, overviewUrl, workspaceId, agents, workspaces, projectIds, approvalServerId, nativeCounts, nativeParents, nativeRosterState, operations, output }) {
   await page.goto(overviewUrl);
   await page.getByTestId("overview-screen").waitFor({ state: "visible" });
-  await ensureSpatial(page, "archive refit");
-  await page.getByTestId("overview-project-filter").click();
-  await page.getByTestId("overview-project-filter-show-all").click();
+  await ensureGraph(page, "archive continuity Graph");
+  await page.locator('[data-overview-camera="reset"]').click();
+  await settle(page);
   const representedNative = () => page.locator('[data-overview-kind]').evaluateAll(nodes =>
     new Set(nodes.flatMap(node => node.dataset.overviewKind === "provider-subagent" ? [node.dataset.overviewId]
       : node.dataset.overviewKind === "completed-group" ? JSON.parse(node.dataset.overviewMembers || "[]") : [])).size);
-  // This fresh navigation deliberately receives delayed passive rosters. Compare
-  // fits for the same complete inventory, not before/after roster hydration.
-  await waitFor(async () => await representedNative() === nativeCounts.before, "native inventory before archive fitting");
+  await waitFor(async () => await representedNative() === nativeCounts.before, "native inventory before archive");
   const moving = await page.getByTestId("overview-motion").getAttribute("aria-label") === "Pause animation";
   if (moving) await page.getByTestId("overview-motion").click();
   await delay(250);
-  const serverId = client.getLastServerInfoMessage().serverId;
+  const serverId = approvalServerId || client.getLastServerInfoMessage().serverId;
   const survivor = agents.at(-1);
+  assert.ok(survivor.workspaceId, "Archive survivor has a real workspace");
+  const survivorWorkspace = workspaces.find(workspace => workspace.workspaceId === survivor.workspaceId);
+  assert.ok(survivorWorkspace, "Archive survivor workspace belongs to the fixture");
+  const survivorWorkspaceDisplayId = `${encodeURIComponent(serverId)}:workspace:${encodeURIComponent(survivor.workspaceId)}`;
+  const survivorProjectDisplayId = `${encodeURIComponent(serverId)}:project:${encodeURIComponent(projectIds[survivorWorkspace.project])}`;
   const survivorId = `${encodeURIComponent(serverId)}:agent:${encodeURIComponent(survivor.id)}`;
-  await page.locator(`[data-overview-id="${survivorId}"]`).click();
+  const archivedWorkspaceId = `${encodeURIComponent(serverId)}:workspace:${encodeURIComponent(workspaceId)}`;
+  const archivedAgents = agents.filter(agent => agent.workspaceId === workspaceId);
+  assert.ok(archivedAgents.length > 0, "Archived workspace owns managed agents");
+  const archivedAgentRawIds = archivedAgents.map(agent => agent.id);
+  const archivedNativeParentIds = archivedAgentRawIds.filter(id => nativeParents.has(id));
+  const archivedAgentDisplayIds = archivedAgents.map(agent => `${encodeURIComponent(serverId)}:agent:${encodeURIComponent(agent.id)}`);
+
+  // Navigate through the real Cards workspace rows, then return to Graph with
+  // scope and selection preserved for the archive camera check.
+  await ensureCards(page, "archive survivor navigation");
+  await waitFor(async () => await page.locator('[data-testid^="overview-project-card:"]').count() === 7, "project cards before archive navigation");
+  const survivorProjectCard = page.getByTestId(`overview-project-card:${survivorProjectDisplayId}`);
+  await survivorProjectCard.waitFor({ state: "visible" });
+  await survivorProjectCard.click();
+  const survivorWorkspaceCard = page.getByTestId(`overview-workspace-card:${survivorWorkspaceDisplayId}`);
+  await survivorWorkspaceCard.waitFor({ state: "visible" });
+  await survivorWorkspaceCard.click();
+  await page.getByTestId("overview-task-list").waitFor({ state: "visible" });
+  const survivorRow = page.getByTestId(`overview-agent:${survivorId}`);
+  await survivorRow.waitFor({ state: "visible" });
+  await survivorRow.click();
+  await page.getByTestId("overview-inspector").waitFor({ state: "visible" });
+  assert.ok((await page.getByTestId("overview-inspector").innerText()).includes(survivor.title), "Cards inspector selects the archive survivor");
+  await ensureGraph(page, "archive survivor Graph");
+  await waitFor(async () => await representedNative() === nativeCounts.before, "native inventory represented before archive in Graph");
   await page.getByTestId("overview-selection").waitFor({ state: "visible" });
+  assert.ok((await page.getByTestId("overview-selection").innerText()).includes(survivor.title), "Graph preserves the Cards survivor selection");
   const canvas = await page.getByTestId("overview-canvas-host").locator("canvas").elementHandle();
-  const projectFrame = () => page.locator('[data-overview-kind="project"]').evaluateAll(nodes => {
-    const host = document.querySelector('[data-testid="overview-canvas-host"]').getBoundingClientRect();
-    return {
-      host: { width: host.width, height: host.height },
-      projects: nodes.map(node => {
-        const box = node.getBoundingClientRect();
-        const matrix = new DOMMatrixReadOnly(getComputedStyle(node).transform);
-        return { id: node.dataset.overviewId, x: box.x - host.x, y: box.y - host.y,
-          width: box.width, height: box.height, scale: matrix.a };
-      }).sort((a, b) => a.id.localeCompare(b.id)),
-    };
+  const survivorNode = page.locator(`[data-overview-id="${survivorId}"]`);
+  await survivorNode.waitFor({ state: "attached" });
+  const nodeSize = () => survivorNode.evaluate(element => {
+    const rect = element.getBoundingClientRect();
+    return { width: rect.width, height: rect.height };
   });
-  const sameFrame = (left, right) => left.projects.length === right.projects.length
-    && Math.abs(left.host.width - right.host.width) < 0.1
-    && Math.abs(left.host.height - right.host.height) < 0.1
-    && left.projects.every((node, index) => {
-      const other = right.projects[index];
-      return other && node.id === other.id
-        && ["x", "y", "width", "height", "scale"].every(key => Math.abs(node[key] - other[key]) < 0.1);
-    });
-  // A fixed delay can capture a pre-refit frame under software rendering, and
-  // viewport-relative boxes can differ when a control changes the page gutter.
-  // Require a real changed frame, then consecutive stable frames in one host
-  // projection. This preserves the packing assertions rather than widening them.
-  const settledFrame = async (label, previous) => {
-    const deadline = Date.now() + 30_000;
-    let reference = null, stable = 0, changed = !previous;
-    while (Date.now() < deadline) {
-      await page.evaluate(() => new Promise(resolve =>
-        requestAnimationFrame(() => requestAnimationFrame(resolve))));
-      const frame = await projectFrame();
-      if (previous && !changed) changed = frame.projects.some((node, index) => {
-        const prior = previous.projects[index];
-        return !prior || node.id !== prior.id
-          || ["x", "y", "width", "height", "scale"].some(key => Math.abs(node[key] - prior[key]) > 0.1);
-      });
-      if (reference && changed && sameFrame(reference, frame)) {
-        if (++stable >= 3) return frame;
-      } else { reference = frame; stable = 0; }
-      await delay(50);
-    }
-    throw new Error(`Timed out waiting for settled project geometry: ${label}`);
-  };
-  const beforeFrame = await settledFrame("before archive fitting");
-  const before = beforeFrame.projects;
+  const beforeSize = await nodeSize();
+  await page.locator('[data-overview-camera="zoom-in"]').click();
+  await delay(120);
+  await settle(page);
+  const zoomedSize = await nodeSize();
+  assert.ok(Math.abs(zoomedSize.width - beforeSize.width) > 0.1 || Math.abs(zoomedSize.height - beforeSize.height) > 0.1,
+    "Explicit camera zoom changes survivor scale before archive");
+  await page.screenshot({ path: path.join(output, "archive-before.png") });
+  const wakeupsBeforeArchive = operations().filter(op => ["newSession", "loadSession"].includes(op)).length;
+
   await client.archiveWorkspace(workspaceId);
   await waitFor(async () => await page.locator('[data-overview-kind="workspace"]').count() === 13
     && await page.locator('[data-overview-kind="agent"]').count() === 14, "authoritative workspace archive disappears without reload");
   await waitFor(async () => await representedNative() === nativeCounts.after, "surviving native inventory after archive");
-  const afterFrame = await settledFrame("archive refit", beforeFrame);
-  const after = afterFrame.projects;
+  await delay(200);
+  await settle(page);
   assert.ok(await canvas.evaluate(element => element.isConnected
     && element === document.querySelector('[data-testid="overview-canvas-host"] canvas')), "Archive preserves the renderer canvas");
-  assert.ok(await page.getByTestId("overview-selection").isVisible(), "Archive preserves a separately surviving selection");
-  assert.ok((await page.getByTestId("overview-selection").innerText()).includes(survivor.title), "The surviving agent stays selected");
+  assert.equal(await page.locator(`[data-overview-id="${archivedWorkspaceId}"]`).count(), 0, "Archived workspace no longer has a graph node");
+  assert.equal(await survivorNode.count(), 1, "Surviving agent identity remains in the graph");
+  assert.ok((await survivorNode.getAttribute("aria-label") || "").includes("Acceptance agent"), "Surviving node keeps its identity label");
+  await page.getByTestId("overview-selection").waitFor({ state: "visible" });
+  assert.ok((await page.getByTestId("overview-selection").innerText()).includes(survivor.title), "The surviving agent stays selected after archive");
+  const afterSize = await nodeSize();
+  assert.ok(Math.abs(afterSize.width - zoomedSize.width) <= 0.5 && Math.abs(afterSize.height - zoomedSize.height) <= 0.5,
+    `Archive preserves readable camera zoom instead of auto-enlarging: ${JSON.stringify({ zoomedSize, afterSize })}`);
   await page.screenshot({ path: path.join(output, "archive-refit.png") });
 
-  // An explicit all-project Apply invokes the established fresh-fit path.
-  // Compare against that result without refreshing or replacing the renderer.
-  await page.getByTestId("overview-project-filter").click();
-  const option = page.locator('[data-testid^="overview-project-filter-option-"]').first();
-  await option.click(); await option.click();
-  await page.getByTestId("overview-project-filter-apply").click();
-  const freshFrame = await settledFrame("explicit fresh fit");
-  const fresh = freshFrame.projects;
-  const sameProjection = Math.abs(afterFrame.host.width - freshFrame.host.width) < 0.5
-    && Math.abs(afterFrame.host.height - freshFrame.host.height) < 0.5;
-  fs.writeFileSync(path.join(output, "archive-refit-evidence.json"), JSON.stringify({
-    before, after, fresh, nativeCounts,
-    projection: { before: beforeFrame.host, after: afterFrame.host, fresh: freshFrame.host, matched: sameProjection },
-  }, null, 2));
-  assert.ok(after.some((node, index) => node.scale > before[index].scale + 0.001), "Removing the dense branch enlarges remaining project framing");
-  assert.ok(sameProjection, `Archive refit and explicit fit share one viewport: ${JSON.stringify({ after: afterFrame.host, fresh: freshFrame.host })}`);
-  assert.deepEqual(after.map(node => node.id), fresh.map(node => node.id));
-  for (let index = 0; index < after.length; index++) for (const key of ["x", "y", "width", "height", "scale"])
-    assert.ok(Math.abs(after[index][key] - fresh[index][key]) < 0.5,
-      `Removal framing matches the explicit fresh fit: ${after[index].id} ${key}: ${after[index][key]} -> ${fresh[index][key]}`);
-
+  nativeRosterState.lastAvailability.clear();
   await client.undoWorkspaceArchive(workspaceId);
   await waitFor(async () => await page.locator('[data-overview-kind="workspace"]').count() === 14
     && await page.locator('[data-overview-kind="agent"]').count() === 18, "workspace Undo restores its managed agents");
-  await page.getByTestId("overview-project-filter").click();
-  await page.getByTestId("overview-project-filter-show-all").click();
+  await page.locator(`[data-overview-kind="workspace"][data-overview-id="${archivedWorkspaceId}"]`).waitFor({ state: "attached", timeout: 10_000 })
+    .catch(() => {});
+  assert.equal(await page.locator(`[data-overview-kind="workspace"][data-overview-id="${archivedWorkspaceId}"]`).count(), 1,
+    "workspace Undo restores the archived workspace identity");
+  for (const displayId of archivedAgentDisplayIds) {
+    assert.equal(await page.locator(`[data-overview-kind="agent"][data-overview-id="${displayId}"]`).count(), 1,
+      `workspace Undo restores managed agent identity ${displayId}`);
+  }
+  // Host passive rosters may become non-resident after authoritative parent
+  // removal and restore. Wait for the post-Undo host response, then expect
+  // graph representation to match the host availability rather than assuming
+  // the pre-archive resident inventory is still guaranteed.
+  await waitFor(() => archivedNativeParentIds.every(id => nativeRosterState.lastAvailability.has(id)),
+    "host fixture reports restored parent roster availability after Undo");
+  const restoredRosterAvailability = Object.fromEntries(archivedNativeParentIds.map(id => [id, nativeRosterState.lastAvailability.get(id)]));
+  const expectedRestoredNative = nativeCounts.after + archivedNativeParentIds
+    .filter(id => restoredRosterAvailability[id] === "resident")
+    .reduce((sum, id) => sum + (nativeParents.get(id) ?? 0), 0);
+  await waitFor(async () => await representedNative() === expectedRestoredNative,
+    `graph represents restored native inventory matching host availability (${JSON.stringify(restoredRosterAvailability)})`);
+  const restoredNativeCount = await representedNative();
+  assert.equal(operations().filter(op => ["newSession", "loadSession"].includes(op)).length, wakeupsBeforeArchive,
+    "Archive and workspace Undo cause no provider wakeup");
+  await delay(200);
+  await settle(page);
+  assert.ok(await canvas.evaluate(element => element.isConnected
+    && element === document.querySelector('[data-testid="overview-canvas-host"] canvas')), "Undo keeps the same renderer canvas");
+  await page.getByTestId("overview-selection").waitFor({ state: "visible" });
+  assert.ok((await page.getByTestId("overview-selection").innerText()).includes(survivor.title), "Undo preserves the surviving selection");
+  const undoneSize = await nodeSize();
+  assert.ok(Math.abs(undoneSize.width - zoomedSize.width) <= 0.5 && Math.abs(undoneSize.height - zoomedSize.height) <= 0.5,
+    `Undo preserves readable camera zoom: ${JSON.stringify({ zoomedSize, undoneSize })}`);
   if (moving) await page.getByTestId("overview-motion").click();
-  return { before, after, fresh, canvasPreserved: true, survivingSelection: true, undo: true };
+  const evidence = {
+    survivorId, workspaceId, archivedWorkspaceId, nativeCounts,
+    restoredIdentities: { workspace: archivedWorkspaceId, managedAgents: archivedAgentDisplayIds },
+    nativeRoster: {
+      seededRestoredParentIds: archivedNativeParentIds,
+      restoredAvailability: restoredRosterAvailability,
+      restoredRepresentedNative: restoredNativeCount,
+      expectedRestoredNative,
+      allRestoredParentsNotResident: archivedNativeParentIds.every(id => restoredRosterAvailability[id] === "not_resident"),
+      fullPreArchiveInventoryRestored: restoredNativeCount === nativeCounts.before,
+    },
+    noProviderWakeup: true,
+    camera: { beforeSize, zoomedSize, afterSize, undoneSize, zoomPreserved: true },
+    canvasPreserved: true, selectionPreserved: true, identityPreserved: true,
+    archivedRemoved: true, noAutomaticEnlarge: true, undo: true,
+  };
+  fs.writeFileSync(path.join(output, "archive-refit-evidence.json"), JSON.stringify(evidence, null, 2));
+  return evidence;
 }
 
 function copySourceCheckout(destination) {
   fs.mkdirSync(destination, { recursive: true });
+  const packageMetadata = JSON.parse(fs.readFileSync("/plugin-source/package.json", "utf8"));
+  assert.ok(!Object.hasOwn(packageMetadata.dependencies ?? {}, "d3-hierarchy"), "0.15 candidate no longer depends on d3-hierarchy");
   for (const name of ["package.json", "package-lock.json", "paseo-plugin.json", "index.client.tsx", "index.server.ts", "client", "server", "shared", "OVERVIEW.md"])
     fs.cpSync(path.join("/plugin-source", name), path.join(destination, name), { recursive: true });
-  for (const name of ["three", "d3-hierarchy", "@floating-ui"])
+  for (const name of ["three", "@floating-ui"])
     fs.cpSync(path.join("/plugin-source/node_modules", name), path.join(destination, "node_modules", name), { recursive: true });
 }
 
@@ -341,9 +896,17 @@ function readPluginIdentity(pluginDir) {
 async function packagedGridPixels(page, key) {
   const target = page.getByTestId("overview-canvas-host").locator("canvas");
   const bounds = await target.boundingBox();
+  // The canvas clip includes HTML overlays. Exclude the readable empty-state
+  // label and camera controls so Background Off measures the room, not UI.
+  const excluded = [];
   const emptyLabel = await page.getByText("Your projects will appear here", { exact: true }).boundingBox();
+  if (emptyLabel) excluded.push({ x: emptyLabel.x - 2, y: emptyLabel.y - 2, width: emptyLabel.width + 4, height: emptyLabel.height + 4 });
+  for (const control of await page.locator("[data-overview-camera]").all()) {
+    const box = await control.boundingBox();
+    if (box) excluded.push({ x: box.x - 12, y: box.y - 12, width: box.width + 24, height: box.height + 24 });
+  }
   const screenshot = await target.screenshot();
-  return page.evaluate(async ({ encoded, key, bounds, emptyLabel }) => {
+  return page.evaluate(async ({ encoded, key, bounds, excluded }) => {
     const image = new Image();
     image.src = `data:image/png;base64,${encoded}`;
     await image.decode();
@@ -362,12 +925,9 @@ async function packagedGridPixels(page, key) {
     const base = [...frequencies].sort((a, b) => b[1] - a[1])[0][0].split(",").map(Number);
     let structurePixels = 0, changedPixels = 0, strongChangedPixels = 0, maximumDelta = 0;
     for (let index = 0; index < pixels.length; index += 4) {
-      // A compositor screenshot includes the foreground empty-state label over
-      // the canvas. Its readable text must remain when Background is Off.
       const x = (index / 4 % canvas.width) * bounds.width / canvas.width + bounds.x;
       const y = Math.floor(index / 4 / canvas.width) * bounds.height / canvas.height + bounds.y;
-      if (emptyLabel && x >= emptyLabel.x - 2 && x <= emptyLabel.x + emptyLabel.width + 2 &&
-          y >= emptyLabel.y - 2 && y <= emptyLabel.y + emptyLabel.height + 2) continue;
+      if (excluded.some(rect => x >= rect.x && x <= rect.x + rect.width && y >= rect.y && y <= rect.y + rect.height)) continue;
       if (Math.max(Math.abs(pixels[index] - base[0]), Math.abs(pixels[index + 1] - base[1]), Math.abs(pixels[index + 2] - base[2])) > 4) structurePixels++;
       if (previous?.length === pixels.length) {
         const delta = Math.max(Math.abs(pixels[index] - previous[index]), Math.abs(pixels[index + 1] - previous[index + 1]), Math.abs(pixels[index + 2] - previous[index + 2]));
@@ -378,7 +938,7 @@ async function packagedGridPixels(page, key) {
     }
     captures.set(key, pixels);
     return { width: canvas.width, height: canvas.height, base, structurePixels, changedPixels, strongChangedPixels, maximumDelta };
-  }, { encoded: screenshot.toString("base64"), key, bounds, emptyLabel });
+  }, { encoded: screenshot.toString("base64"), key, bounds, excluded });
 }
 
 async function run() {
@@ -418,6 +978,9 @@ async function run() {
   const pluginSource = preparedPluginDir || "/plugin-source";
   assert.ok(fs.existsSync(pluginSource) && fs.statSync(pluginSource).isDirectory(), `Overview plugin source is not a directory: ${pluginSource}`);
   const plugin = readPluginIdentity(pluginSource);
+  assert.equal(plugin.version, "0.15.0", "Prepared candidate identifies as 0.15.0");
+  const candidatePackage = JSON.parse(fs.readFileSync(path.join(pluginSource, "package.json"), "utf8"));
+  assert.ok(!Object.hasOwn(candidatePackage.dependencies ?? {}, "d3-hierarchy"), "0.15 candidate removes the d3-hierarchy dependency");
   const identity = {
     origin: preparedPluginDir ? "prepared-plugin-directory" : "source-checkout",
     plugin,
@@ -493,6 +1056,7 @@ async function run() {
     let nativeParent = null;
     const nativeParents = new Map();
     const nativeActivity = new Map();
+    const nativeRosterState = { lastAvailability: new Map(), events: [] };
     let proxiedPages = 0;
     const binaryFrames = { toServer: 0, toBrowser: 0 };
     await page.routeWebSocket(() => true, routed => {
@@ -520,7 +1084,10 @@ async function run() {
         if (message.type === "agent.provider_subagents.snapshot.response" && nativeParents.has(rosterRequests.get(message.payload.requestId))) {
           const snapshot = message.payload;
           rosterRequests.delete(message.payload.requestId);
+          nativeRosterState.lastAvailability.set(snapshot.parentAgentId, snapshot.availability);
+          nativeRosterState.events.push({ parentAgentId: snapshot.parentAgentId, availability: snapshot.availability, hasError: Boolean(snapshot.error), at: Date.now() });
           // The real public per-host passive read executes before this dense fixture is substituted.
+          // Preserve host availability: after archive/Undo the host may legitimately report not_resident.
           snapshot.subagents = Array.from({ length: nativeParents.get(snapshot.parentAgentId) }, (_, index) => ({
             id: `fixture-native-${String(index).padStart(3, "0")}`, parentAgentId: snapshot.parentAgentId,
             parentSubagentId: null,
@@ -534,6 +1101,18 @@ async function run() {
       });
     });
     await page.addInitScript(() => localStorage.setItem("@paseo:onboarding", JSON.stringify({ completedAt: "1970-01-01" })));
+    await page.addInitScript(() => {
+      window.__overviewHostSearchKeys = [];
+      window.addEventListener("keydown", event => {
+        if ((event.ctrlKey || event.metaKey) && String(event.key).toLowerCase() === "k") {
+          window.__overviewHostSearchKeys.push({
+            key: event.key, code: event.code, ctrlKey: event.ctrlKey, metaKey: event.metaKey,
+            defaultPrevented: event.defaultPrevented,
+            target: event.target?.getAttribute?.("data-testid") || event.target?.tagName || null,
+          });
+        }
+      }, true);
+    });
     const approvalServerId = client.getLastServerInfoMessage()?.serverId;
     assert.ok(approvalServerId, "Exact connected daemon must provide a server ID");
     if (expectation.clientApproval === "required") {
@@ -577,13 +1156,16 @@ async function run() {
     }
     await page.getByRole("button", { name: "Overview", exact: true }).click();
     await page.getByTestId("overview-screen").waitFor({ state: "visible" });
-    await page.getByTestId("overview-operational").waitFor({ state: "visible" });
-    assert.equal(await page.getByTestId("overview-view-switch").getAttribute("aria-label"), "Switch to Spatial view", "Default Overview is the readable surface");
-    assert.equal(await page.getByTestId("overview-canvas-host").count(), 0, "Default Overview does not mount the spatial canvas before switching");
-    await ensureSpatial(page, "empty graph");
+    await assertGraphDefault(page, "Initial empty default Graph");
     assert.equal(await page.getByTestId("overview-visibility").count(), 0, "Removed visibility control is absent");
     for (const control of ["overview-host-filter", "overview-project-filter", "overview-motion", "overview-appearance", "overview-fullscreen"]) {
       assert.ok(await page.getByTestId(control).locator("svg").count() > 0, `${control} renders its public host icon`);
+    }
+    for (const action of ["zoom-in", "zoom-out", "reset", "fit-all"]) {
+      const control = page.locator(`[data-overview-camera="${action}"]`);
+      await control.waitFor({ state: "visible" });
+      const box = await control.boundingBox();
+      assert.ok(box && box.height >= 44 && box.width >= 44, `${action} camera control is present with a 44px target`);
     }
     const overviewUrl = page.url();
     await waitFor(async () => await page.locator('[data-overview-kind="project"]').count() === 0, "empty initial project graph");
@@ -637,9 +1219,7 @@ async function run() {
     // resetting them for the remaining fixture checks.
     await page.reload();
     await page.getByTestId("overview-screen").waitFor({state:"visible"});
-    await page.getByTestId("overview-operational").waitFor({ state: "visible" });
-    assert.equal(await page.getByTestId("overview-view-switch").getAttribute("aria-label"), "Switch to Spatial view", "Reload returns to default readable Overview");
-    await ensureSpatial(page, "appearance restore");
+    await assertGraphDefault(page, "Reload returns to fresh default Graph");
     await page.getByTestId("overview-appearance").click();
     await waitFor(async () => (await page.getByTestId("overview-theme-light").getAttribute("aria-checked")) === "true", "Quick theme restores after reload");
     await waitFor(async () => (await page.getByTestId("overview-background-static").getAttribute("aria-checked")) === "true", "Quick background restores after reload");
@@ -715,111 +1295,32 @@ async function run() {
     // ACP capability probes also create short-lived sessions during fixture creation.
     await delay(2000);
     const baselineWakeups = operations().filter(op => ["newSession", "loadSession"].includes(op));
-    // A fresh open starts in the new readable Overview and receives real five-item pages.
-    // Exercise that default surface and its Finder/filter semantics before opting into Spatial.
+    // A fresh open starts in Graph default and receives real five-item pages.
     await page.reload();
     await page.getByTestId("overview-screen").waitFor({ state: "visible" });
-    await page.getByTestId("overview-operational").waitFor({ state: "visible" });
-    const defaultViewSwitch = page.getByTestId("overview-view-switch");
-    assert.equal(await defaultViewSwitch.getAttribute("aria-label"), "Switch to Spatial view", "Cold reload opens default readable Overview");
-    assert.equal(await page.getByTestId("overview-canvas-host").count(), 0, "Default Overview is readable before any Spatial switch");
-    const projectCardLocator = page.locator('[data-testid^="overview-project-card:"]');
-    const taskRowLocator = page.locator('[data-testid^="overview-agent:"]');
-    await waitFor(async () => await projectCardLocator.count() === 7, "seven readable project cards in default Overview");
-    await waitFor(async () => await taskRowLocator.count() > 0, "readable task rows in default Overview");
-    await page.getByTestId("overview-task-list").waitFor({ state: "visible" });
+    await assertGraphDefault(page, "Cold reload opens fresh default Graph");
     await waitFor(async () => (await page.getByTestId("overview-scope-counts").innerText()).includes(`${nativeFixtureCount} subagents`),
-      "default Overview receives the full native fixture inventory");
-    await waitFor(async () => {
-      const cards = await projectCardLocator.evaluateAll(items => items.map(item => item.innerText));
-      return cards.length === 7 && cards.every(text => !/Native roster (?:unknown|updating)/.test(text));
-    }, "default Overview roster coverage settles before task filter checks");
-    assert.ok(await page.getByText("Task list: All work", { exact: true }).isVisible(), "Default task list names its unfiltered state");
-
-    const projectTitleFontPx = await projectCardLocator.evaluateAll((cards, names) => cards.map(card => {
-      const leaves = [...card.querySelectorAll("*")].filter(element => element.children.length === 0 && (element.textContent || "").trim());
-      const title = leaves.find(element => names.includes((element.textContent || "").trim()));
-      return title ? parseFloat(getComputedStyle(title).fontSize) || 0 : 0;
-    }), projectNames);
-    assert.equal(projectTitleFontPx.length, 7);
-    assert.ok(projectTitleFontPx.every(size => size >= 14), `Project card main names remain 14px+: ${JSON.stringify(projectTitleFontPx)}`);
-    const taskTitleFontPx = await taskRowLocator.evaluateAll(rows => rows.map(row => {
-      const leaves = [...row.querySelectorAll("*")].filter(element => element.children.length === 0 && (element.textContent || "").trim());
-      const title = leaves.find(element => (element.textContent || "").trim().startsWith("Acceptance agent"))
-        ?? leaves.find(element => ["600", "700", "bold"].includes(getComputedStyle(element).fontWeight));
-      return title ? parseFloat(getComputedStyle(title).fontSize) || 0 : 0;
-    }));
-    assert.ok(taskTitleFontPx.length > 0 && taskTitleFontPx.every(size => size >= 14), `Task row main names remain 14px+: ${JSON.stringify(taskTitleFontPx)}`);
-
-    const initialTaskText = await taskRowLocator.first().innerText();
-    const hostLabelMatch = initialTaskText.match(/^Host:\s*(.+)$/m);
-    assert.ok(hostLabelMatch, "Default task rows show the owning host");
-    const localHostLabel = hostLabelMatch[1].trim();
-    const readProjectCards = () => projectCardLocator.evaluateAll(cards => cards.map(card => ({
-      testId: card.getAttribute("data-testid"), label: card.getAttribute("aria-label"), text: card.innerText,
-    })));
-    const projectCardsBeforeFilter = await readProjectCards();
-    const scopeCountsBeforeFilter = await page.getByTestId("overview-scope-counts").innerText();
-    const requestsBeforeDefaultInspection = browserRequests.length;
-
-    await page.getByTestId("overview-task-filter:errors").click();
-    await page.getByText("Task list: Errors", { exact: true }).waitFor({ state: "visible" });
-    assert.deepEqual(await readProjectCards(), projectCardsBeforeFilter, "Task filter leaves project cards and their context unchanged");
-    assert.equal(await page.getByTestId("overview-scope-counts").innerText(), scopeCountsBeforeFilter, "Task filter does not change source catalogue counts");
-    await page.getByTestId("overview-task-filter:all").click();
-    await page.getByText("Task list: All work", { exact: true }).waitFor({ state: "visible" });
-    assert.deepEqual(await readProjectCards(), projectCardsBeforeFilter, "Resetting task filter preserves project cards");
-    assert.equal(await page.getByTestId("overview-scope-counts").innerText(), scopeCountsBeforeFilter, "Resetting task filter preserves source catalogue counts");
-
-    const namedAgent = agents[0];
-    const namedAgentId = `${encodeURIComponent(approvalServerId)}:agent:${encodeURIComponent(namedAgent.id)}`;
-    await page.getByTestId("overview-find").click();
-    await page.getByTestId("overview-finder").waitFor({ state: "visible" });
-    await page.getByTestId("overview-finder").fill("Acceptance agent 1.1");
-    const finderResult = page.getByTestId(`overview-finder-result:${namedAgentId}`);
-    await finderResult.waitFor({ state: "visible" });
-    const finderResultLabel = await finderResult.getAttribute("aria-label");
-    assert.ok(finderResultLabel?.includes("Agent. Acceptance agent 1.1"), `Finder finds the named fixture agent: ${finderResultLabel}`);
-    assert.ok(finderResultLabel?.includes(localHostLabel), `Finder context names the owning host: ${finderResultLabel}`);
-    await finderResult.click();
-    await page.getByTestId("overview-inspector").waitFor({ state: "visible" });
-    await waitFor(async () => await page.getByTestId("overview-finder-content").count() === 0, "Choosing a finder result closes the finder");
-    const inspectorText = await page.getByTestId("overview-inspector").innerText();
-    assert.ok(inspectorText.includes("Acceptance agent 1.1"), "Finder reveals the original agent in the inspector");
-    const openChat = page.getByTestId("overview-open-chat");
-    const openChatLabel = await openChat.getAttribute("aria-label");
-    assert.equal(openChatLabel, `Open chat on ${localHostLabel}`, "Default Overview Open chat names the owning host");
-    assert.ok(await page.getByTestId("overview-fleet").isVisible(), "Finder navigation provides a fleet return target");
-    const defaultInspectionRequests = browserRequests.slice(requestsBeforeDefaultInspection);
-    assert.deepEqual(defaultInspectionRequests.filter(type => inspectionMutationPattern.test(type)), [],
-      "Default Overview inspection does not clear attention, mutate grouping or create/archive agents");
-    await page.getByTestId("overview-fleet").click();
-    await page.getByTestId("overview-inspector").waitFor({ state: "detached" });
-    await waitFor(async () => await projectCardLocator.count() === 7, "Fleet remains reachable after finder navigation");
-    assert.ok(inspectionSettingsBaseline, "Appearance inspection baseline was captured after explicit saves");
-    assert.deepEqual(await client.invokePluginRpc("overview", "settings.appearance.read", {}), inspectionSettingsBaseline.rpc,
-      "Default Overview inspection preserves appearance settings");
-    assert.deepEqual(fs.readFileSync(appearanceFile), inspectionSettingsBaseline.bytes,
-      "Default Overview inspection preserves appearance bytes");
+      "default Graph receives the full native fixture inventory");
+    const defaultGraphReadable = await checkGraphResetAndFitAll(page, { output, label: "Cold reload default Graph" });
+    assert.equal(await page.getByTestId("overview-status-filter").count(), 0, "Status filter is Cards-only in default Graph");
+    assert.equal(await page.getByTestId("overview-find").count(), 0, "Finder trigger is removed");
     assert.deepEqual(operations().filter(op => ["newSession", "loadSession"].includes(op)), baselineWakeups,
-      "Default Overview load, filter and Finder inspection cause no provider wakeups");
+      "Default Graph load, Reset and Fit all cause no provider wakeups");
+    assert.ok(inspectionSettingsBaseline, "Appearance baseline captured before default Graph observations");
+    assert.deepEqual(await client.invokePluginRpc("overview", "settings.appearance.read", {}), inspectionSettingsBaseline.rpc,
+      "Default Graph observation preserves appearance settings");
+    assert.deepEqual(fs.readFileSync(appearanceFile), inspectionSettingsBaseline.bytes,
+      "Default Graph observation preserves appearance bytes");
     defaultOverview = {
-      projectCards: projectCardsBeforeFilter.length,
-      projectTitleFontPx,
-      taskRowsRendered: taskTitleFontPx.length,
-      taskTitleFontPx,
-      hostLabel: localHostLabel,
-      scopeCountsBeforeFilter,
-      taskFilter: { tested: "errors", projectCardsUnchanged: true, sourceCountsUnchanged: true },
-      finder: { query: "Acceptance agent 1.1", resultId: namedAgentId, label: finderResultLabel },
-      inspectorOpenChatLabel: openChatLabel,
-      reusedHostNavigationCapture: true,
+      graphReadable: defaultGraphReadable.readable,
+      graphReadableRestored: defaultGraphReadable.readableAgain,
+      fitAll: { roots: defaultGraphReadable.fitGeometry.roots.length, inside: defaultGraphReadable.fitGeometry.roots.filter(root => root.inside).length },
+      graphDefault: true,
+      statusFilterOnlyCards: true,
+      finderRemoved: true,
       attentionAndGroupingUnchanged: true,
       settingsPreserved: true,
     };
-    await defaultViewSwitch.click();
-    await page.getByTestId("overview-canvas-host").locator("canvas").waitFor({ state: "visible" });
-    assert.equal(await defaultViewSwitch.getAttribute("aria-label"), "Switch to readable Overview", "Header view switch enters Spatial for legacy checks");
 
     await waitFor(async () => await page.locator('[data-overview-kind="project"]').count() === 7, "all project roots after cold reload");
     await waitFor(async () => await page.locator('[data-overview-kind="workspace"]').count() === 14, "all paginated workspaces");
@@ -857,7 +1358,7 @@ async function run() {
     await page.keyboard.press("Escape");
     assert.equal(await page.locator('[data-overview-kind="project"]').count(), 3, "Escape discards the draft");
     await page.screenshot({ path: path.join(output, "filtered-three.png") });
-    await page.locator(`[data-overview-id="${projectDisplayIds[0]}"]`).click();
+    await revealAndClick(page, page.locator(`[data-overview-id="${projectDisplayIds[0]}"]`), "filtered project root");
     await page.getByTestId("overview-back").click();
     assert.equal(await page.locator('[data-overview-kind="project"]').count(), 3, "Back stays within the filter");
     await page.getByTestId("overview-project-filter").click();
@@ -874,7 +1375,7 @@ async function run() {
     assert.ok(denseGroup, "The actual-density 36-inactive branch starts collapsed");
     const inactive = page.locator(`[data-overview-id="${denseGroup.id}"]`);
     const members = JSON.parse(await inactive.getAttribute("data-overview-members"));
-    await inactive.click();
+    await revealAndClick(page, inactive, "dense inactive group");
     await waitFor(async () => await page.getByTestId("overview-back").count() === 1 &&
       await page.getByTestId("overview-scope-title").count() === 1, "group activation focuses its workspace with a return point");
     const allExpanded = async () => {
@@ -890,28 +1391,28 @@ async function run() {
     await waitFor(async () => await page.getByTestId("overview-back").count() === 0 &&
       await page.getByTestId("overview-scope-title").count() === 0, "Back returns to the previous explicit fleet location");
     const projectRoot = page.locator('[data-overview-kind="project"][aria-label^="Projects,"]');
-    await projectRoot.click();
+    await revealAndClick(page, projectRoot, "project root");
     await delay(500);
     const groupsBeforeFocus = await page.locator('[data-overview-kind="completed-group"]').count();
     assert.ok(groupsBeforeFocus > 0, "Focus preserves explicit inactive groups");
-    await inactive.click();
+    await revealAndClick(page, inactive, "dense inactive group after focus");
     assert.deepEqual(pageErrors, [], "Dense expansion must not throw a layout error");
     await waitFor(allExpanded, "all 36 inactive members expand explicitly");
     const collapse = page.locator(`[data-overview-collapse="${denseGroup.id}"]`);
     assert.equal(await collapse.count(), 1, "Expanded dense group has its own collapse control");
     await collapse.click();
     await waitFor(async () => await inactive.count() === 1, "explicit dense-group collapse");
-    await inactive.click();
+    await revealAndClick(page, inactive, "dense inactive group repeat");
     await waitFor(allExpanded, "repeat dense expansion preserves every member");
     assert.deepEqual(pageErrors, [], "Repeated dense expansion remains valid");
     await page.screenshot({ path: path.join(output, "project-focus.png") });
     const workspaceRoot = page.locator(`[data-overview-kind="workspace"][data-overview-id$=":${encodeURIComponent(denseWorkspace.workspaceId)}"]`);
-    await workspaceRoot.click();
+    await revealAndClick(page, workspaceRoot, "workspace root");
     await delay(500);
     await page.screenshot({ path: path.join(output, "workspace-focus.png") });
     const node = page.locator(`[data-overview-kind="agent"][data-overview-id$=":${encodeURIComponent(agents[0].id)}"]`);
     const canvasBeforeSelection = await page.getByTestId("overview-canvas-host").boundingBox();
-    await node.click();
+    await revealAndClick(page, node, "managed agent node");
     await page.getByTestId("overview-selection").waitFor({ state: "visible" });
     assert.deepEqual(await page.getByTestId("overview-canvas-host").boundingBox(), canvasBeforeSelection, "Details float without shrinking the graph");
     assert.ok(await node.getAttribute("data-overview-avatar"), "Emoji is the agent node glyph");
@@ -921,7 +1422,7 @@ async function run() {
     // A floating card may legitimately cover a nearby child in a dense graph.
     // Dismiss it through the real control before inspecting another node.
     await page.getByTestId("overview-details-close").click();
-    await child.click();
+    await revealAndClick(page, child, "native subagent node");
     const childId = await child.getAttribute("data-overview-id");
     const fullscreenButton = page.getByTestId("overview-fullscreen");
     await fullscreenButton.waitFor({ state: "visible" });
@@ -996,7 +1497,7 @@ async function run() {
     // Let the previous terminal bubble's established six-second priority window
     // expire before verifying a new lower-priority streaming preview.
     await delay(8200);
-    await workspaceRoot.click();
+    await revealAndClick(page, workspaceRoot, "workspace root for streaming");
     const fragmentedPrompt = client.sendAgentMessage(agents[0].id, "Run the fragmented preview check.");
     await waitFor(async () => await page.locator('[data-overview-bubble]').filter({ hasText: /The tests have passed|I am checking the next operation/ }).count() > 0, "readable additive streaming preview");
     const fragmentedPreview = await page.locator('[data-overview-bubble]').filter({ hasText: /The tests have passed|I am checking the next operation/ }).first().innerText();
@@ -1014,7 +1515,7 @@ async function run() {
     await client.sendAgentMessage(agents[1].id, "Observe this structured acceptance contact.", {
       sourceAgentId: agents[0].id, messageId: communicationMessageId,
     });
-    await page.locator('[data-overview-kind="agent"][aria-label^="Acceptance agent 1.2"]').click();
+    await revealAndClick(page, page.locator('[data-overview-kind="agent"][aria-label^="Acceptance agent 1.2"]'), "agent 1.2 node");
     const recentCommunication = page.getByTestId("overview-recent-communication");
     await waitFor(async () => await recentCommunication.count() > 0
       && (await recentCommunication.innerText()).includes("Acceptance agent 1.1"), "structured communication appears in recipient details");
@@ -1034,7 +1535,7 @@ async function run() {
     assert.ok(proxiedPages>6,"Acceptance exercised real daemon pagination");
     assert.deepEqual(pageErrors,[]);assert.deepEqual(consoleErrors,[]);
     assert.equal(await page.getByText(/Showing the simple view/).count(),0);
-    await page.locator('[data-overview-kind="agent"][aria-label^="Acceptance agent 1.1"]').click();
+    await revealAndClick(page, page.locator('[data-overview-kind="agent"][aria-label^="Acceptance agent 1.1"]'), "agent 1.1 node");
     await page.getByTestId("overview-selection").waitFor({state:"visible"});
     await page.setViewportSize({width:1440,height:440});
     // Sample the first painted resize and the original 300 ms deadline. Measure
@@ -1115,7 +1616,7 @@ async function run() {
     await page.setViewportSize({width:1440,height:1000});
     await page.getByRole("button",{name:"Overview",exact:true}).click();
     await page.getByTestId("overview-screen").waitFor({ state: "visible" });
-    await ensureSpatial(page, "explicit chat remount");
+    await ensureGraph(page, "explicit chat remount");
     await waitFor(async()=>await page.locator('[data-overview-kind="project"]').count()===7,"remount after explicit chat navigation");
     if (expectation.chatPreviewSettings === "required") {
       // Default preview: the preference must be absent at load. A >32k response must collapse
@@ -1128,7 +1629,7 @@ async function run() {
       });
       await page.reload();
       await page.getByTestId("overview-screen").waitFor({state:"visible"});
-      await ensureSpatial(page, "default preview reload");
+      await ensureGraph(page, "default preview reload");
           await waitFor(async () => await page.locator('[data-overview-kind="agent"]').count() === 18, "Overview after default preview reset");
       assert.equal(await page.evaluate(() => {
         const raw = localStorage.getItem("@paseo:app-settings");
@@ -1136,7 +1637,7 @@ async function run() {
       }), undefined, "Default preview check requires assistantMessagePreview absent");
       await client.sendAgentMessage(agents[1].id, "Run the default long preview check.");
       await delay(2200);
-      await page.locator('[data-overview-kind="agent"][aria-label^="Acceptance agent 1.2"]').click();
+      await revealAndClick(page, page.locator('[data-overview-kind="agent"][aria-label^="Acceptance agent 1.2"]'), "preview agent 1.2 node");
       await page.getByTestId("overview-open-chat").click();
       await page.waitForURL(/\/workspace\//);
       const defaultMessage = page.locator('[data-testid="assistant-message"]:visible').filter({hasText:"Bounded Overview"}).last();
@@ -1154,7 +1655,7 @@ async function run() {
       assert.equal(await defaultMessage.getByText("Show less",{exact:true}).count(),0);
       await page.getByRole("button",{name:"Overview",exact:true}).click();
       await page.getByTestId("overview-screen").waitFor({ state: "visible" });
-      await ensureSpatial(page, "default preview Overview return");
+      await ensureGraph(page, "default preview Overview return");
       await waitFor(async () => await page.locator('[data-overview-kind="project"]').count() === 7, "Overview return after default preview check");
 
       // Isolated browser preferences only. Overview never imports the chat hook.
@@ -1171,9 +1672,9 @@ async function run() {
                 }
       };
       await previewSetting(false);
-      await ensureSpatial(page, "isolated chat setting reload");
+      await ensureGraph(page, "isolated chat setting reload");
       await waitFor(async () => await page.locator('[data-overview-kind="agent"]').count() === 18, "Overview after isolated chat setting change");
-      await workspaceRoot.click();
+      await revealAndClick(page, workspaceRoot, "workspace root for preview read");
       await delay(400);
       // Only send after the browser's current connection has acknowledged the
       // target's timeline subscription. This is a readiness precondition, not
@@ -1222,7 +1723,7 @@ async function run() {
         text: previewText, textLength: previewText.length, truncated: true,
       }, null, 2));
       await delay(2200);
-      await page.locator('[data-overview-kind="agent"][aria-label^="Acceptance agent 1.1"]').click();
+      await revealAndClick(page, page.locator('[data-overview-kind="agent"][aria-label^="Acceptance agent 1.1"]'), "preview agent 1.1 node");
       await page.getByTestId("overview-open-chat").click();
       await page.waitForURL(/\/workspace\//);
       const customMessage = page.locator('[data-testid="assistant-message"]:visible').filter({hasText:"Bounded Overview"}).last();
@@ -1242,7 +1743,7 @@ async function run() {
     // assertions: opening a real chat may itself load its provider session.
     await page.goto(overviewUrl);
     await page.getByTestId("overview-screen").waitFor({ state: "visible" });
-    await ensureSpatial(page, "chat navigation capture");
+    await ensureGraph(page, "chat navigation capture");
     await waitFor(async () => await page.locator('[data-overview-kind="completed-group"]').count() > 0, "inactive group for real chat navigation");
     const chatGroup = page.locator('[data-overview-kind="completed-group"]').first();
     const chatMembers = JSON.parse(await chatGroup.getAttribute("data-overview-members"));
@@ -1253,25 +1754,29 @@ async function run() {
     assert.ok(chatMember, "Inactive group contains a real agent or native member's parent");
     const chatAgent = agents.find(agent => agent.id === decodeURIComponent(chatMember.split(":")[2]));
     assert.ok(chatAgent.workspaceId, "Chat target has a real workspace");
-    await chatGroup.click();
+    await revealAndClick(page, chatGroup, "inactive group for chat");
     const chatNode = page.locator(`[data-overview-id=${JSON.stringify(chatMember)}]`);
     await chatNode.waitFor({ state: "visible" });
-    await chatNode.click();
+    await revealAndClick(page, chatNode, "chat target node");
     await page.getByTestId("overview-open-chat").click();
     await page.waitForURL(url => url.pathname.includes(`/h/${approvalServerId}/`) && decodeURIComponent(url.pathname).includes(`/workspace/${chatAgent.workspaceId}`));
     await page.goto(overviewUrl);
     await page.getByTestId("overview-screen").waitFor({ state: "visible" });
     assert.ok(defaultOverview, "Default Overview evidence exists before post-gate navigation");
-    defaultNavigation = await checkDefaultReadableNavigation({
-      page, agents, approvalServerId, expectedHostLabel: defaultOverview.hostLabel, output, browserRequests,
+    const denseWorkspaceAgentIds = new Set(agents.filter(agent => agent.workspaceId === denseWorkspace.workspaceId).map(agent => agent.id));
+    const denseWorkspaceExpectedAgents = denseWorkspaceAgentIds.size + [...nativeParents]
+      .filter(([id]) => denseWorkspaceAgentIds.has(id))
+      .reduce((sum, [, count]) => sum + count, 0);
+    defaultNavigation = await checkDefaultGraphNavigation({
+      page, agents, approvalServerId, output, browserRequests, projectIds, workspaces, denseWorkspace, nativeFixtureCount, denseWorkspaceExpectedAgents,
     });
     const archivedParentIds = new Set(denseParents.map(agent => agent.id));
     const nativeCounts = {
       before: nativeFixtureCount,
       after: [...nativeParents].reduce((sum, [id, count]) => sum + (archivedParentIds.has(id) ? 0 : count), 0),
     };
-    const archiveRefit = await checkArchiveRefit({ page, client, overviewUrl, workspaceId: denseWorkspace.workspaceId, agents, nativeCounts, output });
-    const multipleHosts = await checkMultipleHosts({ page, cli, env, output, overviewUrl, directory: directories[0], freePort, waitFor, DaemonClient, WebSocket, runtimeVersion: status.version, expectedOfflineErrors, onRemoteShutdown, localClient: client, localAgent: agents[0], localProjectId: projectIds[0], ensureSpatial });
+    const archiveRefit = await checkArchiveRefit({ page, client, overviewUrl, workspaceId: denseWorkspace.workspaceId, agents, workspaces, projectIds, approvalServerId, nativeCounts, nativeParents, nativeRosterState, operations, output });
+    const multipleHosts = await checkMultipleHosts({ page, cli, env, output, overviewUrl, directory: directories[0], freePort, waitFor, DaemonClient, WebSocket, runtimeVersion: status.version, expectedOfflineErrors, onRemoteShutdown, localClient: client, localAgent: agents[0], localProjectId: projectIds[0], ensureGraph });
     fs.writeFileSync(path.join(output, "multi-host.json"), JSON.stringify(multipleHosts, null, 2));
     assert.ok(!browserRequests.includes("project.grouping.set.request"), "Only the fixture clients can change membership");
     assert.ok(inspectionSettingsBaseline, "Appearance inspection baseline exists before rollback fixtures");
@@ -1286,13 +1791,13 @@ async function run() {
     assert.deepEqual(fs.readFileSync(obsoleteVisibilityFile), obsoleteVisibilityBytes, "Legacy visibility document remains untouched after graph interactions");
     assert.deepEqual(pageErrors,[]);
     assert.deepEqual(consoleErrors,[]);
-    const result={ok:true,...identity,expectation,runtimeVersion:status.version,packagedGrid,defaultOverview,defaultNavigation,multipleHosts,expectedOfflineErrors,projectCount:7,workspaceCount:14,managedCount:18,nativeFixtureCount,nativeRosterSource:"sanitised delayed transport fixture after real passive RPC",proxiedPages,binaryFrames,geometry,consoleErrors,pageErrors,overviewRequestTypes:[...new Set(overviewRequests)],checks:["new default readable Overview project cards and task rows with 14px+ main names", "default Overview task filter changes rows without changing project context or source counts", "Finder discovers a named fixture agent with owning host and preserves attention/grouping", "default Overview inspection preserves shared appearance settings before explicit saves", "post-gate default readable Overview opens the correct host chat and host Modal Escape closes Finder with focus restored", "default wide inspector Enter/Escape closes back to the originating task row", "two exact hosts without remote Overview installation", "host/project filters and correct-host chat", "project checkbox draft Apply/Cancel/Escape and selected-set framing", "explicit empty selection and Show all", "offline-host isolation without provider wakeups", "exact packaged daemon","compiled grid visible in both themes","compiled perspective room coverage","compiled grid pause","persisted quick theme and background modes","real plugin compiler","served browser UI","cold multi-project load","real five-item directory pagination","delayed native branch fixture","all projects including empty","project/workspace focus","selection/Escape","empty project live icon and rename without movement","dynamic project add/remove","zero provider wakeups","live activity","readable additive streaming","real element fullscreen and state preservation","fullscreen navigation exit","no Overview mutations","bounded floating details card", "synthetic visibility restore with delayed rosters", "explicit inactive groups", "36-member dense group expand/collapse/re-expand", "stable emoji roles", "unchanged graph dimensions on selection","explicit Open chat navigation","Overview remount after chat", ...(expectation.chatPreviewSettings === "required" ? ["default chat preview collapse and one-way expansion", "bounded Overview previews independent of chat preferences", "stock chat preview disable/enable and one-way expansion"] : [])]};
+    const result={ok:true,...identity,expectation,runtimeVersion:status.version,packagedGrid,defaultOverview,defaultNavigation,multipleHosts,expectedOfflineErrors,projectCount:7,workspaceCount:14,managedCount:18,nativeFixtureCount,nativeRosterSource:"sanitised delayed transport fixture after real passive RPC",proxiedPages,binaryFrames,geometry,consoleErrors,pageErrors,overviewRequestTypes:[...new Set(overviewRequests)],checks:["new default Graph with direct Graph/Cards controls, readable Reset glyph/font/44px hit targets and explicit Fit all orientation", "Cards full-width project grid, Status filter affects context without changing total counts, workspace task list and Inspector", "actual host built-in search reached from Overview with Ctrl/Cmd+K and no plugin Finder", "default Graph and Cards inspection preserves shared appearance settings before explicit saves", "post-gate Graph/Cards navigation preserves scope and selection without history, overview-projects returns to grid and Open chat targets the correct host", "Cards Inspector Enter/Escape closes back to the originating task row", "two exact hosts without remote Overview installation", "host/project filters and correct-host chat", "project checkbox draft Apply/Cancel/Escape and selected-set framing", "explicit empty selection and Show all", "offline-host isolation without provider wakeups", "exact packaged daemon","compiled grid visible in both themes","compiled perspective room coverage","compiled grid pause","persisted quick theme and background modes","real plugin compiler","served browser UI","cold multi-project load","real five-item directory pagination","delayed native branch fixture","all projects including empty","project/workspace focus","selection/Escape","empty project live icon and rename without movement","dynamic project add/remove","zero provider wakeups","live activity","readable additive streaming","real element fullscreen and state preservation","fullscreen navigation exit","no Overview mutations","bounded floating details card", "synthetic visibility restore with delayed rosters", "explicit inactive groups", "36-member dense group expand/collapse/re-expand", "stable emoji roles", "unchanged graph dimensions on selection","explicit Open chat navigation","Overview remount after chat", ...(expectation.chatPreviewSettings === "required" ? ["default chat preview collapse and one-way expansion", "bounded Overview previews independent of chat preferences", "stock chat preview disable/enable and one-way expansion"] : [])]};
     if (expectation.clientApproval === "required") result.checks.push("Overview client evaluation blocked until exact-host scoped UI approval");
     result.structuredCommunication = structuredCommunication;
     result.archiveRefit = archiveRefit;
     result.rollbackCoexistence = rollbackCoexistence;
-    if (rollbackCoexistence) result.checks.push("prior plugin selection and candidate restoration preserve appearance and the ignored legacy document", "rollback predecessor detected by absent view switch as default Spatial and candidate verified as default readable Overview before explicit Spatial legacy checks");
-    result.checks.push("structured communication retained after pulse expiry", "authoritative archive refits without refresh and preserves selection", "workspace Undo restores the graph");
+    if (rollbackCoexistence) result.checks.push("prior plugin selection and candidate restoration preserve appearance and the ignored legacy document", "rollback predecessor (readable default with old view switch) and candidate (fresh Graph default with direct Graph/Cards controls) preserve settings bytes");
+    result.checks.push("structured communication retained after pulse expiry", "authoritative archive preserves readable zoom/camera, canvas, surviving identity and selection without automatic enlargement", "workspace Undo restores the graph");
     fs.writeFileSync(path.join(output, "results.json"), JSON.stringify(result, null, 2));
     console.log(JSON.stringify({ ok: true, output, runtimeVersion: status.version, origin: identity.origin }));
   } catch (error) {

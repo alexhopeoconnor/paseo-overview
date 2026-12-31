@@ -67,7 +67,7 @@ async function checkHeader(page, label) {
   for(const id of ['overview-host-filter','overview-project-filter','overview-motion','overview-appearance','overview-fullscreen'])assert.ok(state.controls.some(c=>c.id===id),`${label}: ${id} exists`);
   if(label!=='root')assert.ok(state.controls.some(c=>c.id==='overview-back'),`${label}: back button exists`);
   for(const c of state.controls){assert.ok(c.x>=-0.5&&c.right<=width+0.5,`${label}: ${c.id} fits viewport`);if(!desktop)assert.ok(c.width>=44&&c.height>=44,`${label}: ${c.id} is a 44px target`);}
-  if(desktop){const ys=state.controls.map(c=>c.y);assert.ok(Math.max(...ys)-Math.min(...ys)<2,`${label}: desktop controls share one row`)}
+  if(desktop){const primary=state.controls.filter(c=>c.id!=='overview-back');const ys=primary.map(c=>c.y);assert.ok(Math.max(...ys)-Math.min(...ys)<2,`${label}: desktop toolbar controls share one row`);const back=state.controls.find(c=>c.id==='overview-back');if(back)assert.ok(back.y>=Math.min(...ys),`${label}: focused Back breadcrumb stays below the toolbar`)}
   return state;
 }
 async function main() {

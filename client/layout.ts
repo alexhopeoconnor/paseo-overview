@@ -1,5 +1,4 @@
 import { logicalProjects, memberIssue, hostLabel, logicalProjectDetail, memberDetails } from "./logical-projects";
-import { hierarchy } from "d3-hierarchy";
 import type { OverviewEdge, OverviewModel, OverviewNode } from "../shared/model";
 import type { OverviewFocus } from "../shared/renderer";
 import { unassignedScopeId } from "../shared/presentation";
@@ -7,7 +6,7 @@ import { inactiveGroups, type CollapseOptions, type InactiveGroup } from "./coll
 import { agentRole, type AgentRole } from "./identity";
 import { boundaryPoint, distance, inflateRect, rectsOverlap, segmentIntersectsRect, translateRect, unionRects, type Point, type Rect } from "./geometry";
 import { findOwnershipCrossings, findUnrelatedNodeIntersections, routeDelegation, routeOwnership, routedEdge, type RoutedEdge } from "./routing";
-import { collapseControlMetrics, graphMetrics, nodeFootprint, type LayoutNodeKind, type NodeFootprint } from "./scene/metrics";
+import { collapseControlMetrics, graphMetrics, nodeFootprint, type LayoutNodeKind } from "./scene/metrics";
 
 export type { Point, Rect } from "./geometry";
 export type { RoutedEdge, PathSegment } from "./routing";
@@ -72,28 +71,11 @@ export function parentMap(nodes: readonly OverviewNode[], rootId: string): Map<s
   return result;
 }
 type Definition = Omit<PositionedNode, "position" | "body" | "bounds" | "labelBounds">;
-interface TreeEntry { id: string; children: TreeEntry[] }
 interface LocalGeometry { positions: ReadonlyMap<string, Point>; controls: ReadonlyMap<string, Rect>; bounds: Rect; edges: readonly RoutedEdge[] }
 interface ProjectDefinition {
   id: string; name: string; iconUrl?: string; background: boolean;
   definitions: Definition[]; parents: Map<string, string>; workspaceIds: string[]; agentIds: string[];
 }
-const AGENT_LABEL_WIDTH = 144;
-const AGENT_LABEL_HEIGHT = 38;
-const AGENT_LABEL_GAP = 6;
-
-function nodeMetric(kind: LayoutNodeKind, role?: AgentRole, agentLabels = false): NodeFootprint {
-  const base = nodeFootprint(kind, role);
-  if (!agentLabels || (kind !== "agent" && kind !== "provider-subagent")) return base;
-  const labelBounds: Rect = {
-    x: -AGENT_LABEL_WIDTH / 2,
-    y: base.body.y + base.body.height + AGENT_LABEL_GAP,
-    width: AGENT_LABEL_WIDTH,
-    height: AGENT_LABEL_HEIGHT,
-  };
-  return { body: base.body, labelBounds, bounds: unionRects([base.bounds, labelBounds]) };
-}
-
 /** A project's label sits below its icon; the empty corners are usable routing/layout space. */
 export function nodeCollisionBounds(node: PositionedNode): readonly Rect[] {
   if (node.kind === "project" || node.labelBounds) {
@@ -101,8 +83,8 @@ export function nodeCollisionBounds(node: PositionedNode): readonly Rect[] {
   }
   return [node.bounds];
 }
-function positioned(definition: Definition, position: Point, reservedControl?: Rect, measureCollapseText?: (text: string) => number, agentLabels = false): PositionedNode {
-  const metric = nodeMetric(definition.kind, definition.role, agentLabels);
+function positioned(definition: Definition, position: Point, reservedControl?: Rect, measureCollapseText?: (text: string) => number): PositionedNode {
+  const metric = nodeFootprint(definition.kind, definition.role);
   const control = definition.inactiveGroup?.expanded ? { x: metric.body.x + metric.body.width - 2,
     y: metric.body.y + metric.body.height - 2, ...collapseControlMetrics(definition.inactiveGroup.memberIds.length, measureCollapseText) } : undefined;
   const controlBounds = reservedControl ?? (control ? translateRect(control, position) : undefined);
@@ -136,7 +118,7 @@ function positionControls(nodes: readonly PositionedNode[], parents: ReadonlyMap
         boundaryPoint(other.body, node.position, 2), obstacle)) &&
         !nodes.some(other => other.id !== node.id && nodeCollisionBounds(other).some(bounds => rectsOverlap(candidate, bounds, 3)));
     }) ?? candidates[0] ?? node.controlBounds;
-    const base = translateRect(nodeMetric(node.kind, node.role, !!node.labelBounds).bounds, node.position);
+    const base = translateRect(nodeFootprint(node.kind, node.role).bounds, node.position);
     return { ...node, controlBounds, bounds: unionRects([base, controlBounds]) };
   });
 }
@@ -224,9 +206,8 @@ function projectDefinitions(model: OverviewModel): ProjectDefinition[] {
   }
   return projects.filter(project => !grouped.has(project.id)).sort((a, b) => a.id.localeCompare(b.id));
 }
-function topologySignature(project: ProjectDefinition, measureCollapseText?: (text: string) => number, agentLabels = false): string {
-  const prefix = agentLabels ? "labels\n" : "";
-  return prefix + project.definitions.map(node => {
+function topologySignature(project: ProjectDefinition, measureCollapseText?: (text: string) => number): string {
+  return project.definitions.map(node => {
     const control = node.inactiveGroup?.expanded ? collapseControlMetrics(node.inactiveGroup.memberIds.length, measureCollapseText) : undefined;
     return `${node.kind}:${node.role ?? ""}:${node.id}:${project.parents.get(node.id) ?? ""}:${control ? `${control.width}x${control.height}` : ""}`;
   }).join("\n");
@@ -251,170 +232,98 @@ function collapseProject(project: ProjectDefinition, model: OverviewModel, optio
   return { definition: { ...project, definitions, parents }, groups: state.groups };
 }
 
-function scopedTreeGeometry(project: ProjectDefinition, measureCollapseText?: (text: string) => number): LocalGeometry {
-  const childrenByParent = new Map<string, string[]>();
-  for (const [child, parent] of project.parents) {
-    const list = childrenByParent.get(parent) ?? [];
-    list.push(child);
-    childrenByParent.set(parent, list);
-  }
-  for (const list of childrenByParent.values()) list.sort();
-
+/** Parent-centred branches. A crowded workspace only enlarges its own envelope. */
+function localGeometry(project: ProjectDefinition, measureCollapseText?: (text: string) => number): LocalGeometry {
   const definitions = new Map(project.definitions.map(node => [node.id, node]));
-  const positions = new Map<string, Point>();
-  const controls = new Map<string, Rect>();
-  const colStep = 240;
-  const rowGap = 22;
-
-  const nodeHeight = (id: string): number => {
-    const def = definitions.get(id)!;
-    const metric = nodeMetric(def.kind, def.role, true);
-    const controlExtra = def.inactiveGroup?.expanded ? collapseControlMetrics(def.inactiveGroup.memberIds.length, measureCollapseText).height + 8 : 0;
-    return metric.bounds.height + controlExtra + rowGap;
-  };
-
-  const subtreeHeight = new Map<string, number>();
-  const measure = (id: string, seen = new Set<string>()): number => {
-    if (subtreeHeight.has(id)) return subtreeHeight.get(id)!;
-    if (seen.has(id)) return nodeHeight(id);
-    seen.add(id);
-    const children = childrenByParent.get(id) ?? [];
-    const total = children.length
-      ? Math.max(nodeHeight(id), children.reduce((sum, child) => sum + measure(child, seen), 0))
-      : nodeHeight(id);
-    subtreeHeight.set(id, total);
-    return total;
-  };
-  measure(project.id);
-
-  const place = (id: string, depth: number, topY: number, seen = new Set<string>()): void => {
-    if (seen.has(id)) return;
-    seen.add(id);
-    const height = subtreeHeight.get(id) ?? nodeHeight(id);
-    const x = depth * colStep;
-    const y = topY + height / 2;
-    positions.set(id, { x, y });
-    const def = definitions.get(id)!;
-    if (def.inactiveGroup?.expanded) {
-      const size = collapseControlMetrics(def.inactiveGroup.memberIds.length, measureCollapseText);
-      const metric = nodeMetric(def.kind, def.role, true);
-      controls.set(id, {
-        x: x - size.width / 2,
-        y: y + metric.body.y - size.height - 6,
-        width: size.width,
-        height: size.height,
-      });
+  const children = new Map<string, string[]>();
+  for (const [child, parent] of project.parents) {
+    const list = children.get(parent) ?? [];
+    list.push(child); children.set(parent, list);
+  }
+  for (const list of children.values()) list.sort();
+  interface Branch { positions: Map<string, Point>; bounds: Rect }
+  const branches = new Map<string, Branch>();
+  const branch = (id: string): Branch => {
+    const cached = branches.get(id);
+    if (cached) return cached;
+    const definition = definitions.get(id)!;
+    const control = definition.inactiveGroup?.expanded ? collapseControlMetrics(definition.inactiveGroup.memberIds.length, measureCollapseText) : undefined;
+    const metric = nodeFootprint(definition.kind, definition.role);
+    const own = positioned(definition, { x: 0, y: 0 }, control ? { x: metric.body.x - control.width - 8, y: metric.bounds.y - control.height - 8, ...control } : undefined, measureCollapseText);
+    const values = (children.get(id) ?? []).map(child => ({ id: child, branch: branch(child) }));
+    const positions = new Map<string, Point>([[id, { x: 0, y: 0 }]]);
+    const height = values.reduce((sum, value) => sum + value.branch.bounds.height, 0) + Math.max(0, values.length - 1) * 12;
+    let cursor = -height / 2;
+    for (const value of values) {
+      const bounds = value.branch.bounds;
+      const x = own.bounds.x + own.bounds.width + 32 - bounds.x;
+      const y = cursor - bounds.y;
+      for (const [node, point] of value.branch.positions) positions.set(node, { x: point.x + x, y: point.y + y });
+      cursor += bounds.height + 12;
     }
-    const children = childrenByParent.get(id) ?? [];
-    const childrenTotal = children.reduce((sum, child) => sum + (subtreeHeight.get(child) ?? nodeHeight(child)), 0);
-    let cursorY = y - childrenTotal / 2;
-    for (const child of children) {
-      const childH = subtreeHeight.get(child) ?? nodeHeight(child);
-      place(child, depth + 1, cursorY, seen);
-      cursorY += childH;
-    }
+    const bounds = unionRects([own.bounds, ...values.map(value => {
+      const point = positions.get(value.id)!;
+      return translateRect(value.branch.bounds, point);
+    })]);
+    const result = { positions, bounds }; branches.set(id, result); return result;
   };
-  place(project.id, 0, 0);
-
-  const nodes = project.definitions.map(def => positioned(def, positions.get(def.id) ?? { x: 0, y: 0 }, controls.get(def.id), measureCollapseText, true));
+  // Two balanced fans keep the project in the centre. Each branch has its own
+  // parent-relative coordinates; unrelated depth rings never grow together.
+  const root = positioned(definitions.get(project.id)!, { x: 0, y: 0 }, undefined, measureCollapseText);
+  const sides: Array<Array<{ id: string; branch: Branch }>> = [[], []];
+  const heights = [0, 0];
+  for (const id of children.get(project.id) ?? []) {
+    const value = branch(id), side = heights[0]! <= heights[1]! ? 0 : 1;
+    sides[side]!.push({ id, branch: value }); heights[side]! += value.bounds.height + 24;
+  }
+  const positions = new Map<string, Point>([[project.id, { x: 0, y: 0 }]]);
+  sides.forEach((values, side) => {
+    let cursor = -(heights[side]! - (values.length ? 24 : 0)) / 2;
+    const sign = side === 0 ? 1 : -1;
+    for (const { branch: value } of values) {
+      const x = root.bounds.width / 2 + 40 - value.bounds.x;
+      const y = cursor - value.bounds.y;
+      for (const [id, point] of value.positions) positions.set(id, { x: sign * (point.x + x), y: point.y + y });
+      cursor += value.bounds.height + 24;
+    }
+  });
+  const nodes = project.definitions.map(definition => {
+    const point = positions.get(definition.id)!;
+    const metric = nodeFootprint(definition.kind, definition.role);
+    const size = definition.inactiveGroup?.expanded ? collapseControlMetrics(definition.inactiveGroup.memberIds.length, measureCollapseText) : undefined;
+    return positioned(definition, point, size ? {
+      x: point.x + (point.x >= 0 ? metric.body.x - size.width - 8 : -metric.body.x + 8), y: point.y + metric.bounds.y - size.height - 8, ...size,
+    } : undefined, measureCollapseText);
+  });
   const byId = new Map(nodes.map(node => [node.id, node]));
-  const orderedParents = [...project.parents].sort(([a], [b]) => a.localeCompare(b));
   const edges: RoutedEdge[] = [];
-  for (const [targetId, sourceId] of orderedParents) {
+  for (const [targetId, sourceId] of [...project.parents].sort(([a], [b]) => a.localeCompare(b))) {
     const source = byId.get(sourceId)!, target = byId.get(targetId)!;
-    const from = boundaryPoint(source.body, { x: source.position.x + 1000, y: source.position.y }, 2);
-    const to = boundaryPoint(target.body, { x: target.position.x - 1000, y: target.position.y }, 2);
-    if (Math.abs(from.y - to.y) < 1) {
-      edges.push(routedEdge({ id: `member:${target.id}`, source: source.id, target: target.id, kind: "membership", projectId: project.id, segments: [{ kind: "line", from, to }] }));
-    } else {
-      const midX = (source.position.x + target.position.x) / 2;
-      edges.push(routedEdge({
-        id: `member:${target.id}`, source: source.id, target: target.id, kind: "membership", projectId: project.id,
-        segments: [{ kind: "cubic", from, to, control1: { x: midX, y: from.y }, control2: { x: midX, y: to.y } }],
-      }));
-    }
-  }
-  const bounds = inflateRect(unionRects([
-    ...nodes.map(node => node.bounds),
-    ...edges.flatMap(edge => edge.points.map(point => ({ x: point.x, y: point.y, width: 0, height: 0 }))),
-  ]), 12);
-  return { positions, controls, bounds, edges };
-}
-
-/** Reserve nested angular sectors; the root leaves a clear corridor for its name. */
-function localGeometry(project: ProjectDefinition, measureCollapseText?: (text: string) => number, agentLabels = false): LocalGeometry {
-  if (agentLabels) return scopedTreeGeometry(project, measureCollapseText);
-  const entries = new Map(project.definitions.map(node => [node.id, { id: node.id, children: [] } as TreeEntry]));
-  const root = entries.get(project.id)!;
-  for (const [child, parent] of project.parents) (entries.get(parent) ?? root).children.push(entries.get(child)!);
-  const tree = hierarchy(root).count().sort((a, b) => a.data.id.localeCompare(b.data.id));
-  const angles = new Map<string, number>(), depths = new Map<string, number>();
-  const sector = (node: typeof tree, start: number, end: number) => {
-    if (node.depth > 0) {
-      const middle = (start + end) / 2;
-      // Retain a dense branch's allocated sector through single-child tiers.
-      // Repeatedly narrowing it forces every satellite onto a very large ring.
-      const spread = Math.min(end - start, Math.PI * 0.95);
-      start = middle - spread / 2; end = middle + spread / 2;
-    }
-    angles.set(node.data.id, (start + end) / 2); depths.set(node.data.id, node.depth);
-    const children = node.children ?? [];
-    if (!children.length) return;
-    const weights = children.map(child => node.depth === 0 ? Math.sqrt((child.value ?? 1) + 1) : child.value ?? 1);
-    const total = weights.reduce((sum, weight) => sum + weight, 0);
-    let cursor = start;
-    children.forEach((child, index) => {
-      const next = cursor + (end - start) * weights[index]! / total;
-      sector(child, cursor, next); cursor = next;
+    const sign = target.position.x > source.position.x ? 1 : -1;
+    const siblings = (children.get(sourceId) ?? []).map(id => byId.get(id)!).filter(node => Math.sign(node.position.x - source.position.x) === sign);
+    const front = sign > 0 ? Math.min(...siblings.map(node => node.bounds.x)) - 8 : Math.max(...siblings.map(node => node.bounds.x + node.bounds.width)) + 8;
+    const sourceBody = source.kind === "project" && target.position.y > source.position.y + 30 && source.labelBounds ? source.labelBounds : source.body;
+    const from = { x: sign > 0 ? sourceBody.x + sourceBody.width + 2 : sourceBody.x - 2, y: sourceBody.y + sourceBody.height / 2 };
+    const to = { x: sign > 0 ? target.body.x - 2 : target.body.x + target.body.width + 2, y: target.position.y };
+    const entry = { x: front, y: to.y };
+    const midX = (from.x + front) / 2;
+    const control1 = { x: midX, y: from.y }, control2 = { x: midX, y: to.y };
+    const edge = routedEdge({ id: `member:${target.id}`, source: source.id, target: target.id,
+      kind: "membership", projectId: project.id, segments: [
+        { kind: "cubic", from, control1, control2, to: entry }, { kind: "line", from: entry, to },
+      ] });
+    // Shared-parameter sampling preserves the ordered fan near its common
+    // tangent. Independently adaptive samples can overlap straight first chords.
+    const steps = 16;
+    const points = Array.from({ length: steps + 1 }, (_, index) => {
+      const t = index / steps, u = 1 - t;
+      return { x: u ** 3 * from.x + 3 * u * u * t * control1.x + 3 * u * t * t * control2.x + t ** 3 * entry.x,
+        y: u ** 3 * from.y + 3 * u * u * t * control1.y + 3 * u * t * t * control2.y + t ** 3 * entry.y };
     });
-  };
-  // Keep lower workspace capsules away from the project name's wide footprint.
-  sector(tree, Math.PI * 5 / 6, Math.PI * 13 / 6);
-  const maxDepth = Math.max(0, ...depths.values());
-  const radii = Array.from({ length: maxDepth + 1 }, (_, depth) => depth === 0 ? 0 : depth === 1 ? 96 : 96 + (depth - 1) * 52);
-  let nodes: PositionedNode[] = [], edges: RoutedEdge[] = [];
-  const orderedParents = [...project.parents].sort(([a], [b]) => a.localeCompare(b));
-  // Layer expansion is deterministic and based on actual node/route conflicts.
-  for (let iteration = 0; iteration < 40; iteration++) {
-    nodes = project.definitions.map(definition => {
-      const depth = depths.get(definition.id) ?? 0, radius = radii[depth] ?? 0, angle = angles.get(definition.id) ?? 0;
-      return positioned(definition, { x: Math.cos(angle) * radius, y: Math.sin(angle) * radius }, undefined, measureCollapseText, agentLabels);
-    });
-    nodes = positionControls(nodes, project.parents);
-    const byId = new Map(nodes.map(node => [node.id, node]));
-    edges = [];
-    for (const [target, source] of orderedParents) {
-      edges.push(routeOwnership(byId.get(source)!, byId.get(target)!, project.id, { nodes, edges, clearance: 3 }));
-    }
-    const expand = new Set<number>();
-    for (let first = 0; first < nodes.length; first++) for (let second = first + 1; second < nodes.length; second++) {
-      const a = nodes[first]!, b = nodes[second]!;
-      const circular = (node: PositionedNode) => !node.controlBounds && !node.labelBounds && (node.kind === "agent" || node.kind === "provider-subagent");
-      const collides = circular(a) && circular(b)
-        ? distance(a.position, b.position) < (a.bounds.width + b.bounds.width) / 2 + graphMetrics.edgeClearance
-        : nodeCollisionBounds(a).some(firstBounds => nodeCollisionBounds(b).some(secondBounds => rectsOverlap(firstBounds, secondBounds, graphMetrics.edgeClearance)));
-      if (!collides) continue;
-      expand.add(Math.max(depths.get(a.id) ?? 0, depths.get(b.id) ?? 0, 1));
-    }
-    for (const conflict of findUnrelatedNodeIntersections(edges, nodes, 2)) {
-      const edge = edges.find(item => item.id === conflict.edgeId)!;
-      expand.add(Math.max(depths.get(edge.target) ?? 1, depths.get(conflict.nodeId!) ?? 1));
-    }
-    for (const crossing of findOwnershipCrossings(edges)) {
-      const edge = edges.find(item => item.id === crossing.edgeId)!;
-      expand.add(Math.max(1, depths.get(edge.target) ?? 1));
-    }
-    if (!expand.size) break;
-    if (iteration === 39) throw new Error(`Cannot lay out ${project.name} without overlapping branches.`);
-    for (const depth of [...expand].sort((a, b) => a - b)) {
-      const increase = Math.max(10, radii[depth]! * 0.065);
-      for (let next = depth; next < radii.length; next++) radii[next]! += increase;
-    }
+    points.push(to);
+    edges.push({ ...edge, points, length: points.slice(1).reduce((sum, point, index) => sum + distance(points[index]!, point), 0) });
   }
-  return { positions: new Map(nodes.map(node => [node.id, node.position])),
-    controls: new Map(nodes.flatMap(node => node.controlBounds ? [[node.id, node.controlBounds] as const] : [])),
-    // Detoured ownership connections belong to the graph's visible footprint
-    // too, so presentation growth cannot push them into a neighbouring graph.
+  return { positions, controls: new Map(nodes.flatMap(node => node.controlBounds ? [[node.id, node.controlBounds] as const] : [])),
     bounds: inflateRect(unionRects([...nodes.map(node => node.bounds), ...edges.flatMap(edge =>
       edge.points.map(point => ({ x: point.x, y: point.y, width: 0, height: 0 })))]), 12), edges };
 }
@@ -503,8 +412,8 @@ export interface LayoutUpdateOptions extends CollapseOptions {
   framing?: "preserve" | "fit";
   /** Use the scene renderer's corridor bounds and canonical obstacle order. */
   delegationViewport?: Rect;
-  /** Reserve measured label footprints for agents/subagents in scoped relationship views. */
-  agentLabels?: boolean;
+  /** Pack at natural CSS sizes on a scrollable world, never shrink to fit. */
+  readable?: boolean;
 }
 
 export class StableLayout {
@@ -514,7 +423,6 @@ export class StableLayout {
   private previous?: SceneLayout;
   private reservation = 0;
   private previousReservation = 0;
-  private previousAgentLabels = false;
 
   /** Reserve projected growth during packing, never in response to activity. */
   setDepthReservation(value: number): void {
@@ -527,16 +435,16 @@ export class StableLayout {
     return JSON.stringify([viewport, this.reservation, projects.map(project => [project.id, project.bounds])]);
   }
 
-  private projectLayouts(definitions: readonly ProjectDefinition[], geometry: Map<string, { signature: string; value: LocalGeometry }>, agentLabels = false): ProjectLayout[] {
+  private projectLayouts(definitions: readonly ProjectDefinition[], geometry: Map<string, { signature: string; value: LocalGeometry }>): ProjectLayout[] {
     const layouts = definitions.map(project => {
-      const signature = topologySignature(project, this.measureCollapseText, agentLabels);
+      const signature = topologySignature(project, this.measureCollapseText);
       let cached = geometry.get(project.id);
       if (!cached || cached.signature !== signature) {
-        cached = { signature, value: localGeometry(project, this.measureCollapseText, agentLabels) };
+        cached = { signature, value: localGeometry(project, this.measureCollapseText) };
       }
       geometry.delete(project.id);
       geometry.set(project.id, cached);
-      const nodes = project.definitions.map(node => positioned(node, cached!.value.positions.get(node.id)!, cached!.value.controls.get(node.id), this.measureCollapseText, agentLabels));
+      const nodes = project.definitions.map(node => positioned(node, cached!.value.positions.get(node.id)!, cached!.value.controls.get(node.id), this.measureCollapseText));
       return { id: project.id, name: project.name, iconUrl: project.iconUrl, background: project.background,
         position: { x: 0, y: 0 }, scale: 1, bounds: cached.value.bounds,
         radius: Math.max(...nodes.map(node => Math.hypot(node.position.x, node.position.y) + Math.max(node.bounds.width, node.bounds.height) / 2)),
@@ -570,19 +478,28 @@ export class StableLayout {
 
   update(model: OverviewModel, width: number, height: number, _focus: OverviewFocus = null, options: LayoutUpdateOptions = {}): SceneLayout {
     width = Math.max(1, width); height = Math.max(1, height);
-    const agentLabels = !!options.agentLabels;
     const definitions = projectDefinitions(model);
     const padding = Math.min(graphMetrics.viewportPadding, width / 12, height / 12);
-    const viewport = { x: padding, y: padding, width: width - padding * 2, height: height - padding * 2 };
+    let viewport = { x: padding, y: padding, width: width - padding * 2, height: height - padding * 2 };
     const collapsed = definitions.map(project => collapseProject(project, model, options));
-    const baseProjects = this.projectLayouts(collapsed.map(value => value.definition), this.geometry, agentLabels);
+    const baseProjects = this.projectLayouts(collapsed.map(value => value.definition), this.geometry);
     const groups = collapsed.flatMap(value => value.groups);
+    if (options.readable && baseProjects.length) {
+      const area = baseProjects.reduce((sum, project) => sum + (project.bounds.width + graphMetrics.projectGap) * (project.bounds.height + graphMetrics.projectGap), 0);
+      let worldWidth = Math.max(viewport.width, Math.sqrt(area * 1.4), ...baseProjects.map(project => project.bounds.width + graphMetrics.projectGap));
+      let worldHeight = Math.max(viewport.height, area / worldWidth, ...baseProjects.map(project => project.bounds.height + graphMetrics.projectGap));
+      for (let attempt = 0; attempt < 30; attempt++) {
+        viewport = { x: padding, y: padding, width: worldWidth, height: worldHeight };
+        if (pack(baseProjects, viewport, 1, this.reservation)) break;
+        if (worldWidth / worldHeight > 1.4) worldHeight *= 1.12; else worldWidth *= 1.12;
+      }
+    }
     let scale = 1, positions: Map<string, Point> | null = null;
     // Returning to a previously rendered topology restores its framing. A
     // collapsed branch must not inherit the reduced scale of its expanded tree.
     const previousFit = this.fits.get(this.fitKey(baseProjects, viewport));
     if (previousFit) { positions = previousFit.positions; scale = previousFit.scale; }
-    if (!positions && options.framing !== "fit" && this.previousAgentLabels === agentLabels && this.previousReservation === this.reservation && this.previous?.width === width && this.previous.height === height && baseProjects.every(project => this.previous!.projects.some(old => old.id === project.id))) {
+    if (!positions && options.framing !== "fit" && this.previousReservation === this.reservation && this.previous?.width === width && this.previous.height === height && baseProjects.every(project => this.previous!.projects.some(old => old.id === project.id))) {
       const candidate = baseProjects.map(project => {
         const old = this.previous!.projects.find(item => item.id === project.id)!;
         return { project, old, bounds: { x: old.position.x + project.bounds.x * old.scale - (project.bounds.width * old.scale * this.reservation + graphMetrics.projectGap) / 2,
@@ -594,7 +511,7 @@ export class StableLayout {
       }
     }
     if (!positions) {
-      const fitted = this.fit(baseProjects, viewport, agentLabels ? 0.005 : 0.02);
+      const fitted = this.fit(baseProjects, viewport, 0.02);
       positions = fitted.positions; scale = fitted.scale;
     }
     for (const project of baseProjects) { project.position = positions.get(project.id)!; project.scale = scale; }
@@ -621,7 +538,6 @@ export class StableLayout {
     if (this.delegationGeometry.size > 4) this.delegationGeometry.delete(this.delegationGeometry.keys().next().value!);
     const result = { projects, nodes, groups, ownershipEdges: projects.flatMap(project => [...project.edges]), delegationEdges, memberToDisplay, width, height };
     this.previousReservation = this.reservation;
-    this.previousAgentLabels = agentLabels;
     this.previous = { ...result, projects: baseProjects };
     return result;
   }

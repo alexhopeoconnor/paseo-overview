@@ -2,13 +2,13 @@ import { visibleScope, logicalProjects, logicalScopeRemoved, logicalProjectScope
 import * as THREE from "three";
 import type { OverviewEvent, OverviewModel } from "../../shared/model";
 import { hostForDisplayId, isHostAuthoritative, isHostLive } from "../../shared/hosts";
-import type { OverviewAnchor, OverviewFocus, OverviewMountOptions, OverviewRenderer } from "../../shared/renderer";
+import type { OverviewAnchor, OverviewFocus, OverviewMountOptions, OverviewRenderer, GraphCamera, GraphViewAction } from "../../shared/renderer";
 import { ActivityTracker, aggregateOwnedActivity, heartbeatBpm, normaliseActivity, PulseLimiter } from "../activity";
 import { BubbleStore, type ActivityBubble } from "../bubbles";
 import { sameGraph, sameGraphRecord } from "../project-filter";
 import { buildOwnershipIndex } from "../normalize";
 import { StableLayout, type PositionedNode, type ProjectLayout, type SceneLayout } from "../layout";
-import { pointAlongRoute, routeDelegation, type RoutedEdge, type RouteNode } from "../routing";
+import { pointAlongRoute, type RoutedEdge } from "../routing";
 import { unionRects, type Rect, type Point } from "../geometry";
 import { routineCompletion, statusColour } from "../status";
 import { GraphOverlay, createCollapseTextMeasure, type NodePresentation } from "./overlay";
@@ -20,9 +20,8 @@ import { createGraphLine, FibreLight } from "./lines";
 import { advancePulseJourney, createPulseJourney, type PulseJourney } from "./pulses";
 import { Communications, type CommunicationInput } from "./communications";
 import type { Line2 } from "three/addons/lines/Line2.js";
-import { depthTransform, transformRouteNode, type DepthRange } from "./depth";
-import { advanceElevation, elevationTarget, scaleForElevation, type ElevationInput } from "./elevation";
-import { fixedDelegations, planDepthDelegations, updateMovingDelegation, type CachedDelegation } from "./delegation";
+import { clampCamera, frameBounds, projectTransform, zoomAt } from "./viewport";
+import { advanceElevation, type ElevationInput } from "./elevation";
 import { ProceduralAmbientGrid } from "./ambient";
 import { viewDepthForScale, type ProjectSpatialPresentation } from "./spatial";
 import { DEFAULT_APPEARANCE } from "../../shared/settings";
@@ -34,7 +33,6 @@ interface Cluster {
   layout: ProjectLayout; group: THREE.Group;
   nodes: Map<string, VisualNode>; lines: Map<string, Line2>;
   signature: string; opacity: number; routedAt: number;
-  depth: number; depthHeld: boolean; depthRange: DepthRange;
   elevation: number; fullViewElevation: number; relation: ElevationInput["relation"];
   simulation: ProjectTransform; displayed: ProjectTransform;
   screenRoutes: Point[][];
@@ -42,8 +40,7 @@ interface Cluster {
 interface Pulse {
   nodeId: string; projectId: string; journey: PulseJourney; light: FibreLight;
 }
-interface Delegation extends CachedDelegation { line: Line2; arrow: Line2; transforms: Float64Array }
-interface ProjectAnchor { x: number; y: number; scale: number }
+interface Delegation { route: RoutedEdge; line: Line2; arrow: Line2 }
 const phaseFor = (id: string) => { let value = 0; for (const char of id) value = (value * 31 + char.charCodeAt(0)) | 0; return (value >>> 0) / 0xffffffff; };
 const beat = (phase: number) => Math.min(1, Math.exp(-Math.pow((phase - 0.12) / 0.055, 2)) + 0.48 * Math.exp(-Math.pow((phase - 0.29) / 0.075, 2)));
 const sameFocus = (a: OverviewFocus, b: OverviewFocus) => a?.kind === b?.kind && a?.id === b?.id;
@@ -79,31 +76,21 @@ function sameProjectGeometry(left: ProjectLayout, right: ProjectLayout): boolean
     });
 }
 
-/** Reuse the line buffers while attachments move; the expensive spine stays cached. */
-function updateLinePoints(line: Line2, points: readonly Point[]): void {
-  const starts = line.geometry.getAttribute("instanceStart"), ends = line.geometry.getAttribute("instanceEnd");
-  const distanceStarts = line.geometry.getAttribute("instanceDistanceStart"), distanceEnds = line.geometry.getAttribute("instanceDistanceEnd");
-  let length = 0;
-  for (let index = 0; index < points.length - 1; index++) {
-    const a = points[index]!, b = points[index + 1]!;
-    starts.setXYZ(index, a.x, a.y, 12); ends.setXYZ(index, b.x, b.y, 12);
-    distanceStarts?.setX(index, length); length += Math.hypot(b.x - a.x, b.y - a.y); distanceEnds?.setX(index, length);
-  }
-  starts.needsUpdate = ends.needsUpdate = true;
-  if (distanceStarts) distanceStarts.needsUpdate = true;
-  if (distanceEnds) distanceEnds.needsUpdate = true;
-}
-
 /** One renderer: perspective background followed by the measured orthographic graph. */
 export function createOverviewRenderer(parentValue: unknown, options: OverviewMountOptions): OverviewRenderer {
   const parent = parentValue as HTMLElement;
   if (!parent || typeof parent.appendChild !== "function" || typeof parent.getBoundingClientRect !== "function") throw new Error("The browser graph could not attach to its screen.");
-  let catalog = options.input.catalog, view = options.input.view, drawnScene = options.input.scene;
-  let model = drawnScene ?? view.model, theme = options.theme;
+  let catalog = options.input.catalog, view = options.input.view;
+  let model = view.model, theme = options.theme;
   let fitRequested = options.input.refit;
-  let panX = 0, panY = 0;
-  let panBounds = { maxX: 0, maxY: 0 };
-  let drag: { pointerId: number; startX: number; startY: number; panX: number; panY: number; moved: boolean } | null = null;
+  let graphCamera: GraphCamera = options.camera ? { ...options.camera } : { x: 0, y: 0, zoom: 1 };
+  let cameraReady = !!options.camera;
+  // Directories can arrive before the first agent page. Seed the readable
+  // camera once that page arrives, unless the user has already navigated.
+  let initialFramePending = !options.camera && model.nodes.length === 0;
+  const cameraHistory = new Map(options.cameraHistory ?? []);
+  const scopeKey = (scope: OverviewFocus) => scope ? `${scope.kind}:${scope.id}` : "all";
+  let drag: { pointerId: number; startX: number; startY: number; camera: GraphCamera; moved: boolean } | null = null;
   let appearance = options.appearance ?? DEFAULT_APPEARANCE;
   let policy = appearancePolicy(appearance);
   let ownership = buildOwnershipIndex(model);
@@ -115,7 +102,7 @@ export function createOverviewRenderer(parentValue: unknown, options: OverviewMo
   let width = 1, height = 1, pixelRatio = 0, visible = true, disposed = false, failed = false;
   let requestedMotion = options.motion !== false, frame = 0, lastTime = 0;
   let wakeTimer: ReturnType<typeof setTimeout> | undefined;
-  let delegationDirty = true, delegationPlanDirty = true, structuralTransition = true;
+  let delegationDirty = true, structuralTransition = true;
   let graphDirty = true, eventsDirty = false, graphAnimating = false, nextBubbleExpiry = Infinity, nextActivityUpdate = Infinity;
   let pendingRemoval: { scopes: boolean; nodes: boolean } | null = null;
   let summaries = new Map<string, import("../activity").OwnedActivity>();
@@ -128,16 +115,13 @@ export function createOverviewRenderer(parentValue: unknown, options: OverviewMo
   const ancestry = new Set<string>();
   const inspectedProjects = new Set<string | undefined>();
   const lineColours = new WeakMap<Line2, string>();
-  let depthRoutes = new Map<string, CachedDelegation>();
   const media = window.matchMedia("(prefers-reduced-motion: reduce)");
   const motion = () => requestedMotion && !media.matches;
   const canRender = () => !disposed && !failed && visible && document.visibilityState !== "hidden";
   const layoutEngine = new StableLayout(createCollapseTextMeasure());
-  layoutEngine.setDepthReservation(0.1 * policy.depthStrength);
   let layout: SceneLayout = { projects: [], nodes: new Map(), ownershipEdges: [], delegationEdges: [], memberToDisplay: new Map(), groups: [], width, height };
   const activity = new ActivityTracker(), limiter = new PulseLimiter(), bubbles = new BubbleStore();
   const clusters = new Map<string, Cluster>(), delegations = new Map<string, Delegation>();
-  const focusAnchors = new Map<string, ProjectAnchor>();
   const geometryDirty = new Set<string>();
   const contentDirty = new Set<string>();
   let screenRoutesDirty = true;
@@ -163,12 +147,12 @@ export function createOverviewRenderer(parentValue: unknown, options: OverviewMo
   renderer.autoClear = false;
   renderer.info.autoReset = false;
   renderer.domElement.style.cssText = "position:absolute;inset:0;display:block;width:100%;height:100%;outline:none;";
-  renderer.domElement.style.touchAction = drawnScene ? "pinch-zoom" : "auto";
+  renderer.domElement.style.touchAction = "pinch-zoom";
   renderer.domElement.setAttribute("role", "img");
   renderer.domElement.setAttribute("aria-label", "Live project activity. Select a project or workspace to explore.");
   const previousPosition = parent.style.position, previousOverflow = parent.style.overflow;
   if (getComputedStyle(parent).position === "static") parent.style.position = "relative";
-  parent.style.overflow = "hidden"; parent.appendChild(renderer.domElement);
+  parent.style.overflow = "clip"; parent.appendChild(renderer.domElement);
   const plane = new THREE.PlaneGeometry(1, 1);
   const glowCanvas = document.createElement("canvas"); glowCanvas.width = 64; glowCanvas.height = 64;
   const glowContext = glowCanvas.getContext("2d")!;
@@ -342,48 +326,52 @@ export function createOverviewRenderer(parentValue: unknown, options: OverviewMo
     return canRetainSelection(catalog, id) &&
       (view.visibleNodeIds.has(id) || !catalog.nodes.some(node => node.id === id));
   }
-  const clamp = (value: number, limit: number) => Math.max(-limit, Math.min(limit, value));
-  function scopedClusterScale(bounds: Rect): number {
-    const fit = Math.min((width - 80) / bounds.width, (height - 90) / bounds.height, 1.65);
-    return Math.max(1, fit);
+  function worldBounds(): Rect {
+    return layout.projects.length ? unionRects(layout.projects.map(project => ({
+      x: project.position.x + project.bounds.x * project.scale,
+      y: project.position.y + project.bounds.y * project.scale,
+      width: project.bounds.width * project.scale, height: project.bounds.height * project.scale,
+    }))) : { x: 0, y: 0, width, height };
   }
-  function updatePanBounds(bounds: Rect, scale: number): void {
-    panBounds = {
-      maxX: Math.max(0, (bounds.width * scale - Math.max(1, width - 80)) / 2),
-      maxY: Math.max(0, (bounds.height * scale - Math.max(1, height - 90)) / 2),
-    };
-    panX = clamp(panX, panBounds.maxX);
-    panY = clamp(panY, panBounds.maxY);
-    renderer.domElement.style.cursor = drawnScene && (panBounds.maxX > 0 || panBounds.maxY > 0)
-      ? (drag?.moved ? "grabbing" : "grab") : "";
+  function focusBounds(): Rect {
+    const node = focused ? layout.nodes.get(focused.id) : undefined;
+    const project = node ? layout.projects.find(item => item.id === node.projectId) : undefined;
+    if (!project) return worldBounds();
+    const bounds = focused?.kind === "workspace" ? unionRects(project.nodes.filter(item =>
+      item.id === focused!.id || item.workspaceId === focused!.id).map(item => item.bounds)) : project.bounds;
+    return { x: project.position.x + bounds.x * project.scale, y: project.position.y + bounds.y * project.scale,
+      width: bounds.width * project.scale, height: bounds.height * project.scale };
+  }
+  function updateCamera(next: GraphCamera): void {
+    graphCamera = clampCamera(next, worldBounds(), { width, height });
+    cameraReady = true;
+    delegationDirty = true;
+    structuralTransition = false;
+    requestFrame();
+  }
+  function resetCamera(): void {
+    if (focused) { updateCamera(frameBounds(focusBounds(), { width, height })); return; }
+    const project = [...layout.projects].sort((a, b) => b.agentIds.length - a.agentIds.length || a.id.localeCompare(b.id))[0];
+    updateCamera(project ? { x: width / 2 - project.position.x, y: height / 2 - project.position.y, zoom: 1 }
+      : { x: 0, y: 0, zoom: 1 });
+  }
+  function navigate(action: GraphViewAction): void {
+    initialFramePending = false;
+    if (action === "reset") resetCamera();
+    else if (action === "fit-all") updateCamera(frameBounds(worldBounds(), { width, height }, false));
+    else updateCamera(zoomAt(graphCamera, graphCamera.zoom * (action === "zoom-in" ? 1.25 : 0.8), { x: width / 2, y: height / 2 }));
   }
   function revealNode(id: string): void {
-    if (!drawnScene) return;
-    const positioned = layout.nodes.get(id);
-    const cluster = positioned ? clusters.get(positioned.projectId) : undefined;
-    if (!positioned || !cluster) return;
-    const bounds = cluster.layout.bounds;
-    const scale = scopedClusterScale(bounds);
-    updatePanBounds(bounds, scale);
-    if (panBounds.maxX <= 0 && panBounds.maxY <= 0) return;
-    const originX = width / 2 - (bounds.x + bounds.width / 2) * scale;
-    const originY = height / 2 - (bounds.y + bounds.height / 2) * scale;
-    const left = originX + panX + positioned.bounds.x * scale;
-    const right = left + positioned.bounds.width * scale;
-    const top = originY + panY + positioned.bounds.y * scale;
-    const bottom = top + positioned.bounds.height * scale;
-    const margin = 24;
-    let nextX = panX, nextY = panY;
-    if (left < margin) nextX += margin - left;
-    else if (right > width - margin) nextX -= right - (width - margin);
-    if (top < margin) nextY += margin - top;
-    else if (bottom > height - margin) nextY -= bottom - (height - margin);
-    nextX = clamp(nextX, panBounds.maxX);
-    nextY = clamp(nextY, panBounds.maxY);
-    if (nextX !== panX || nextY !== panY) {
-      panX = nextX; panY = nextY;
-      requestFrame();
-    }
+    initialFramePending = false;
+    const node = layout.nodes.get(id), project = node ? clusters.get(node.projectId)?.layout : undefined;
+    if (!node || !project) return;
+    const transform = projectTransform(graphCamera, project.position, project.scale);
+    const left = transform.x + node.bounds.x * transform.scale, top = transform.y + node.bounds.y * transform.scale;
+    const right = left + node.bounds.width * transform.scale, bottom = top + node.bounds.height * transform.scale;
+    let x = graphCamera.x, y = graphCamera.y;
+    if (left < 24) x += 24 - left; else if (right > width - 24) x -= right - width + 24;
+    if (top < 24) y += 24 - top; else if (bottom > height - 72) y -= bottom - height + 72;
+    if (x !== graphCamera.x || y !== graphCamera.y) updateCamera({ ...graphCamera, x, y });
   }
   function setSelection(id: string | null): void {
     const next = id && selectionAllowed(id) ? id : null;
@@ -404,20 +392,22 @@ export function createOverviewRenderer(parentValue: unknown, options: OverviewMo
   }
   function applyFocus(target: OverviewFocus, preserveSelection = false, notify = true): void {
     let next = visibleScope(target, logicalGroups);
-    if (!drawnScene && next && authoritative(next.id) && !layout.nodes.has(next.id)) next = null;
+    if (next && authoritative(next.id) && !layout.nodes.has(next.id)) next = null;
     if (sameFocus(next, focused)) {
       // Refresh membership provenance without moving the camera.
       focused = next;
       return;
     }
-    if (!focused && next) rememberFocusAnchors();
-    if (!next) focusAnchors.clear();
-    panX = 0; panY = 0;
+    initialFramePending = false;
+    cameraHistory.set(scopeKey(focused), { ...graphCamera });
+    while (cameraHistory.size > 32) cameraHistory.delete(cameraHistory.keys().next().value!);
     for (const cluster of clusters.values()) cluster.simulation = { ...cluster.displayed };
-    focused = next; delegationDirty = true; delegationPlanDirty = true; structuralTransition = true; clearPulses();
+    focused = next; delegationDirty = true; structuralTransition = true; clearPulses();
     if (!next && !preserveSelection) setSelection(null);
     try { rebuildLayout(); }
     catch (error) { failed = true; options.onError?.(error instanceof Error ? error.message : "The focused graph is unavailable."); }
+    const retained = cameraHistory.get(scopeKey(next));
+    if (retained) updateCamera(retained); else resetCamera();
     if (notify) options.onFocus(next); requestFrame();
   }
   function setFocus(target: OverviewFocus): void { applyFocus(target); }
@@ -467,21 +457,13 @@ export function createOverviewRenderer(parentValue: unknown, options: OverviewMo
     for (const line of cluster.lines.values()) { line.geometry.dispose(); line.material.dispose(); }
     scene.remove(cluster.group);
   }
-  function rememberFocusAnchors(resized = false): void {
-    focusAnchors.clear();
-    for (const [id, cluster] of clusters) focusAnchors.set(id, resized ? depthTransform(cluster.layout, cluster.depth)
-      : { x: cluster.group.position.x, y: cluster.group.position.y, scale: cluster.group.scale.x });
-  }
-  function delegationViewport(): Rect {
-    return { x: 8, y: 8, width: width - 16, height: height - 16 };
-  }
   function rebuildLayout(): void {
     const protectedIds = new Set<string>([...held.keys(), ...[selected, hovered].filter((id): id is string => !!id)]);
     const now = Date.now();
     for (const event of model.events) if (event.timestamp >= now - 6500 && eventRevealsGroup(event)) protectedIds.add(event.nodeId);
     const requestedFit = fitRequested;
     const next = layoutEngine.update(model, width, height, focused,
-      { groups: groupPreferences, protectedIds, delegationViewport: delegationViewport(), framing: requestedFit ? "fit" : "preserve", agentLabels: !!drawnScene });
+      { groups: groupPreferences, protectedIds, framing: requestedFit ? "fit" : "preserve", readable: true });
     fitRequested = false;
     const removal = pendingRemoval;
     pendingRemoval = null;
@@ -497,7 +479,7 @@ export function createOverviewRenderer(parentValue: unknown, options: OverviewMo
         });
       if (packingChanged) {
         const fitted = layoutEngine.update(model, width, height, focused,
-          { groups: groupPreferences, protectedIds, delegationViewport: delegationViewport(), framing: "fit", agentLabels: !!drawnScene });
+          { groups: groupPreferences, protectedIds, framing: "fit", readable: true });
         return applyLayout(fitted);
       }
     }
@@ -512,18 +494,15 @@ export function createOverviewRenderer(parentValue: unknown, options: OverviewMo
           old.position.y !== project.position.y || old.scale !== project.scale;
       });
     const ids = new Set(next.projects.map(project => project.id));
-    for (const [id, cluster] of clusters) if (!ids.has(id)) { removeCluster(cluster); clusters.delete(id); focusAnchors.delete(id); geometryDirty.delete(id); screenRoutesDirty = true; }
+    for (const [id, cluster] of clusters) if (!ids.has(id)) { removeCluster(cluster); clusters.delete(id); geometryDirty.delete(id); screenRoutesDirty = true; }
     for (const project of next.projects) {
       let cluster = clusters.get(project.id);
       if (!cluster) {
-        const initialScale = drawnScene ? scopedClusterScale(project.bounds) : project.scale;
-        const initialPosition = drawnScene
-          ? { x: width / 2 - (project.bounds.x + project.bounds.width / 2) * initialScale, y: height / 2 - (project.bounds.y + project.bounds.height / 2) * initialScale }
-          : project.position;
+        const initial = projectTransform(graphCamera, project.position, project.scale);
+        const initialScale = initial.scale, initialPosition = { x: initial.x, y: initial.y };
         const group = new THREE.Group(); group.position.set(initialPosition.x, initialPosition.y, 0); group.scale.setScalar(initialScale);
         scene.add(group);
         cluster = { layout: project, group, nodes: new Map(), lines: new Map(), signature: "", opacity: 1, routedAt: 0,
-          depth: 1, depthHeld: false, depthRange: { min: 1, max: 1 },
           elevation: 0.25, fullViewElevation: 0.25, relation: "full-view",
           simulation: { ...initialPosition, scale: initialScale }, displayed: { ...initialPosition, scale: initialScale },
           screenRoutes: [] }; clusters.set(project.id, cluster);
@@ -531,7 +510,6 @@ export function createOverviewRenderer(parentValue: unknown, options: OverviewMo
       }
       if (!sameProjectGeometry(cluster.layout, project)) geometryDirty.add(project.id);
       cluster.layout = project;
-      if (focused && !focusAnchors.has(project.id)) focusAnchors.set(project.id, { ...project.position, scale: project.scale });
       const nodeIds = new Set(project.nodes.map(node => node.id));
       for (const [id, visual] of cluster.nodes) if (!nodeIds.has(id)) { cluster.group.remove(visual.halo); visual.halo.material.dispose(); cluster.nodes.delete(id); }
       for (const node of project.nodes) {
@@ -558,31 +536,18 @@ export function createOverviewRenderer(parentValue: unknown, options: OverviewMo
       ownership = buildOwnershipIndex(model); ownershipModel = model;
     }
     delegationDirty ||= routeChanged;
-    delegationPlanDirty ||= routeChanged; structuralTransition ||= routeChanged;
-    if (!focused && !drawnScene && delegationPlanDirty) {
-      const plan = policy.depthStrength === 0 ? undefined :
-        planDepthDelegations(layout.projects, model.edges, layout.memberToDisplay, delegationViewport(), layout.delegationEdges);
-      depthRoutes = plan?.routes ?? fixedDelegations(layout.delegationEdges);
-      for (const [id, cluster] of clusters) {
-        cluster.depthRange = plan?.ranges.get(id) ?? { min: 1, max: 1 };
-        cluster.depth = Math.max(cluster.depthRange.min, Math.min(cluster.depthRange.max, cluster.depth));
-      }
-      delegationPlanDirty = false;
-    }
+    structuralTransition ||= routeChanged;
+    if (!cameraReady) resetCamera();
     for (const id of bubbleNodes) if (!layout.nodes.has(id)) bubbleNodes.delete(id);
     overlay.sync(layout, model);
     for (const [id, members] of held) if (!layout.nodes.has(id)) {
       for (const member of members) bubbles.hold(member, member === selected);
       held.delete(id);
     }
-    if (!drawnScene && focused && (focused.kind === "logical-project" ? logicalScopeRemoved(catalog, focused.id, focused.memberHostIds) : authoritative(focused.id)) && !layout.nodes.has(focused.id)) applyFocus(null, true, false);
+    if (focused && (focused.kind === "logical-project" ? logicalScopeRemoved(catalog, focused.id, focused.memberHostIds) : authoritative(focused.id)) && !layout.nodes.has(focused.id)) applyFocus(null, true, false);
     if (selected && !selectionAllowed(selected)) setSelection(null);
   }
 
-  function transformNode(node: PositionedNode): RouteNode {
-    const group = clusters.get(node.projectId)!.group, scale = group.scale.x;
-    return transformRouteNode(node, { x: group.position.x, y: group.position.y, scale });
-  }
   function arrowPoints(route: RoutedEdge): Point[] {
     const tip = pointAlongRoute(route, 1), before = pointAlongRoute(route, Math.max(0, 1 - 8 / Math.max(1, route.length)));
     const angle = Math.atan2(tip.y - before.y, tip.x - before.x);
@@ -599,27 +564,18 @@ export function createOverviewRenderer(parentValue: unknown, options: OverviewMo
       item.arrow.geometry.dispose(); item.arrow.material.dispose();
     }
     delegations.clear();
-    const nodes = new Map([...layout.nodes.values()].map(node => [node.id, transformNode(node)]));
-    const dynamic = !!focused || !!drawnScene;
-    const routes = dynamic ? new Map<string, CachedDelegation>() : depthRoutes;
-    if (dynamic) for (const edge of model.edges) {
-      if (edge.kind !== "delegation") continue;
-      const source = nodes.get(layout.memberToDisplay.get(edge.source) ?? edge.source);
-      const target = nodes.get(layout.memberToDisplay.get(edge.target) ?? edge.target);
-      if (!source || !target || source.id === target.id) continue;
-      const route = routeDelegation({ id: edge.id, source, target,
-        obstacles: [...nodes.values()].filter(node => node.id !== source.id && node.id !== target.id).map(node => node.bounds),
-        viewport: delegationViewport() });
-      if (route.points.length) routes.set(edge.id, { route });
-    }
+    const routes = new Map<string, { route: RoutedEdge }>(layout.delegationEdges.map(edge => {
+      const points = edge.points.map(point => ({ x: graphCamera.x + point.x * graphCamera.zoom, y: graphCamera.y + point.y * graphCamera.zoom }));
+      return [edge.id, { route: { ...edge, points, length: edge.length * graphCamera.zoom,
+        segments: points.slice(1).map((to, index) => ({ kind: "line" as const, from: points[index]!, to })) } }];
+    }));
     for (const [id, cached] of routes) {
-      const { route } = cached, source = nodes.get(route.source), target = nodes.get(route.target);
-      if (!source || !target) continue;
-      updateMovingDelegation(cached, source, target);
+      const { route } = cached;
+      if (!layout.nodes.has(route.source) || !layout.nodes.has(route.target)) continue;
       const line = createGraphLine(route.points, theme.accent, 1.35, 12, true);
       const arrow = createGraphLine(arrowPoints(route), theme.accent, 1.35, 12);
       line.frustumCulled = arrow.frustumCulled = false;
-      scene.add(line, arrow); delegations.set(id, { ...cached, line, arrow, transforms: new Float64Array(6).fill(NaN) });
+      scene.add(line, arrow); delegations.set(id, { ...cached, line, arrow });
     }
     delegationDirty = false;
     screenRoutesDirty = true;
@@ -646,13 +602,6 @@ export function createOverviewRenderer(parentValue: unknown, options: OverviewMo
     const now = Date.now();
     activity.discard(view.suppressedEvents, now); bubbles.discard(view.suppressedEvents, now);
     consumeCommunicationEvents(view.suppressedEvents, now);
-    if (drawnScene) {
-      const offScene = view.model.events.filter(event => !agentById.has(event.nodeId));
-      if (offScene.length) {
-        activity.discard(offScene, now); bubbles.discard(offScene, now);
-        consumeCommunicationEvents(offScene, now);
-      }
-    }
     const events = model.events.filter(event => isHostLive(model, event.hostId));
     const discarded = model.events.filter(event => !isHostLive(model, event.hostId));
     activity.discard(discarded, now); bubbles.discard(discarded, now);
@@ -743,7 +692,6 @@ export function createOverviewRenderer(parentValue: unknown, options: OverviewMo
       nextActivityUpdate = motion() && [...clusters.keys()].some(id => projectLive(id) && normaliseActivity(summaries.get(id)?.score ?? 0) > 0.001)
         ? now + 250 : Infinity;
     }
-    const totalProjectActivity = [...clusters.keys()].reduce((sum, id) => sum + normaliseActivity(summaries.get(id)?.score ?? 0), 0);
     const focusNode = focused ? layout.nodes.get(focused.id) : undefined;
     const focusProject = focusNode?.projectId;
     if (dirty || geometryDirty.size) {
@@ -755,25 +703,21 @@ export function createOverviewRenderer(parentValue: unknown, options: OverviewMo
     let continuous = false, transitioning = false;
     if (dirty) { opacityByNode.clear(); presentationByNode.clear(); bubbleNodes.clear(); }
     const spatialProjects: ProjectSpatialPresentation[] = [];
-    if (!clusters.size && drawnScene) {
-      panBounds = { maxX: 0, maxY: 0 };
-      renderer.domElement.style.cursor = "";
-    }
     for (const [id, cluster] of clusters) {
       const clusterLive = projectLive(id);
       const summary = summaries.get(id), intensity = clusterLive ? normaliseActivity(summary?.score ?? 0) : 0;
-      const foreground = focusProject === id || (!!drawnScene && clusters.size === 1), background = !!focused && !foreground;
+      const foreground = focusProject === id, background = !!focused && !foreground;
       const heldDepth = inspectedProjects.has(id);
       const relation = foreground ? "foreground" : background ? "background" : "full-view";
       const relationChanged = relation !== cluster.relation;
       const previousElevation = cluster.elevation;
-      const targetElevation = elevationTarget({ activity: intensity, working: (summary?.working ?? 0) > 0,
-        fresh: clusterLive && authoritative(id), relation,
-        otherActivity: 1 - Math.exp(-2 * Math.max(0, totalProjectActivity - intensity)) });
-      // One displayed elevation drives scaling and grid deformation. Inspection
-      // holds automatic motion; an explicit scope change still takes effect.
+      // Depth expresses explicit focus/context. Activity only paints cues.
+      const targetElevation = relation === "foreground" ? 0.25 + 0.55 * policy.depthStrength
+        : relation === "background" ? 0.25 - 0.19 * policy.depthStrength : 0.25;
+      // Elevation changes the context cue, never the graph transform. Reduced
+      // motion and appearance changes take effect without an easing tail.
       if (relationChanged && relation === "full-view") cluster.elevation = cluster.fullViewElevation;
-      else if (relationChanged && !animate) cluster.elevation = targetElevation;
+      else if (!animate) cluster.elevation = targetElevation;
       else if (animate && (clusterLive || relation !== "full-view") && (!heldDepth || relation !== "full-view") &&
         (!structuralTransition || relation !== "full-view")) {
         cluster.elevation = advanceElevation(cluster.elevation, targetElevation, elapsedSeconds, policy.responseRate);
@@ -781,46 +725,10 @@ export function createOverviewRenderer(parentValue: unknown, options: OverviewMo
       }
       cluster.relation = relation;
       spatialChanged ||= previousElevation !== cluster.elevation;
-      if (!focused) {
-        // Focus has its own elevation. Restore the retained full-view value
-        // before the return transform, avoiding a second scale jump afterwards.
-        cluster.fullViewElevation = cluster.elevation;
-        if (heldDepth && !cluster.depthHeld && !structuralTransition) {
-          cluster.depth = cluster.displayed.scale / cluster.layout.scale;
-          cluster.simulation = { ...cluster.displayed };
-        }
-        cluster.depthHeld = heldDepth;
-        if (animate && clusterLive && !heldDepth && !structuralTransition) cluster.depth = 1 + (scaleForElevation(cluster.elevation, cluster.depthRange) - 1) * policy.depthStrength;
-      }
       let bounds = cluster.layout.bounds;
-      if (!drawnScene && foreground && focused?.kind === "workspace") {
-        const branch = cluster.layout.nodes.filter(node => node.id === id || node.id === focused!.id ||
-          node.workspaceId === focused!.id);
-        bounds = unionRects(branch.map(node => node.bounds));
-      }
-      const limit = focused?.kind === "logical-project" && cluster.layout.nodes.length === 1 ? 1.05 : 1.65;
-      const fit = Math.min((width - 80) / bounds.width, (height - 90) / bounds.height, limit);
-      // Focus is a presentation transform. Expanding its branch may need a new
-      // full-view packing, but distant projects retain their recognisable size
-      // and anchors until the user returns to that full view.
-      const baseline = background ? focusAnchors.get(id) : undefined;
-      const full = depthTransform(cluster.layout, cluster.depth);
-      let scale: number, targetX: number, targetY: number;
-      if (drawnScene && foreground) {
-        scale = Math.max(1, fit);
-        updatePanBounds(bounds, scale);
-        targetX = width / 2 - (bounds.x + bounds.width / 2) * scale + panX;
-        targetY = height / 2 - (bounds.y + bounds.height / 2) * scale + panY;
-      } else {
-        if (!drawnScene) {
-          panBounds = { maxX: 0, maxY: 0 };
-          renderer.domElement.style.cursor = "";
-        }
-        scale = foreground ? Math.max(cluster.layout.scale, fit) : baseline?.scale ?? full.scale;
-        targetX = foreground ? width / 2 - (bounds.x + bounds.width / 2) * scale : baseline?.x ?? full.x;
-        targetY = foreground ? height / 2 - (bounds.y + bounds.height / 2) * scale : baseline?.y ?? full.y;
-      }
-      const z = foreground ? 140 : background ? -180 : cluster.elevation * 42;
+      const transformed = projectTransform(graphCamera, cluster.layout.position, cluster.layout.scale);
+      const scale = transformed.scale, targetX = transformed.x, targetY = transformed.y;
+      const z = (foreground ? 140 : background ? -180 : cluster.elevation * 42) * policy.depthStrength;
       const alpha = background ? 0.3 : 1;
       const moving = animate && (Math.abs(cluster.simulation.x - targetX) + Math.abs(cluster.simulation.y - targetY) > 0.25 || Math.abs(cluster.simulation.scale - scale) > 0.001 || Math.abs(cluster.opacity - alpha) > 0.005);
       transitioning ||= structuralTransition && moving;
@@ -924,20 +832,6 @@ export function createOverviewRenderer(parentValue: unknown, options: OverviewMo
     for (const item of delegations.values()) {
       if (item.line.visible === transitioning) screenRoutesDirty = true;
       item.line.visible = item.arrow.visible = !transitioning;
-      if (!transitioning && item.sourceSide) {
-        const source = layout.nodes.get(item.route.source), target = layout.nodes.get(item.route.target);
-        if (source && target) {
-          const a = clusters.get(source.projectId)!.group, b = clusters.get(target.projectId)!.group, previous = item.transforms;
-          if (previous[0] !== a.position.x || previous[1] !== a.position.y || previous[2] !== a.scale.x ||
-            previous[3] !== b.position.x || previous[4] !== b.position.y || previous[5] !== b.scale.x) {
-            updateMovingDelegation(item, transformNode(source), transformNode(target));
-            updateLinePoints(item.line, item.route.points); updateLinePoints(item.arrow, arrowPoints(item.route));
-            screenRoutesDirty = true;
-            previous[0] = a.position.x; previous[1] = a.position.y; previous[2] = a.scale.x;
-            previous[3] = b.position.x; previous[4] = b.position.y; previous[5] = b.scale.x;
-          }
-        }
-      }
       const highlighted = hovered === item.route.source || hovered === item.route.target || selected === item.route.source || selected === item.route.target;
       setLineColour(item.line, theme.accent); setLineColour(item.arrow, theme.accent);
       item.line.material.opacity = highlighted ? 0.9 : focused ? 0.18 : 0.3;
@@ -1020,11 +914,17 @@ export function createOverviewRenderer(parentValue: unknown, options: OverviewMo
     const nextPixelRatio = Math.min(window.devicePixelRatio || 1, 2);
     const sizeChanged = logicalWidth !== width || logicalHeight !== height;
     if (!sizeChanged && nextPixelRatio === pixelRatio) return;
+    const resizedCamera = cameraReady && width > 1 && height > 1
+      ? { ...graphCamera, x: graphCamera.x + (logicalWidth - width) / 2,
+        y: graphCamera.y + (logicalHeight - height) / 2 } : null;
+    if (resizedCamera && sizeChanged) for (const [scope, saved] of cameraHistory)
+      cameraHistory.set(scope, { ...saved, x: saved.x + (logicalWidth - width) / 2,
+        y: saved.y + (logicalHeight - height) / 2 });
     width = logicalWidth; height = logicalHeight; pixelRatio = nextPixelRatio;
     camera.left = 0; camera.right = width; camera.top = 0; camera.bottom = height; camera.updateProjectionMatrix();
     renderer.setPixelRatio(pixelRatio); renderer.setSize(width, height, false);
     ambient.resize(width, height, pixelRatio);
-    if (sizeChanged) { rebuildLayout(); if (focused) rememberFocusAnchors(true); }
+    if (sizeChanged) { rebuildLayout(); updateCamera(resizedCamera ?? graphCamera); }
     requestFrame();
   }
   const dismiss = (fromKeyboard = false) => {
@@ -1047,46 +947,33 @@ export function createOverviewRenderer(parentValue: unknown, options: OverviewMo
   };
   const background = (event: PointerEvent) => {
     if (event.button !== 0) return;
-    if (drawnScene && (panBounds.maxX > 0 || panBounds.maxY > 0)) {
-      drag = { pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, panX, panY, moved: false };
-      renderer.domElement.setPointerCapture?.(event.pointerId);
-      return;
-    }
-    dismiss(false);
+    drag = { pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, camera: { ...graphCamera }, moved: false };
+    renderer.domElement.setPointerCapture?.(event.pointerId);
   };
   const onPointerMove = (event: PointerEvent) => {
     if (!drag || event.pointerId !== drag.pointerId) return;
     const dx = event.clientX - drag.startX, dy = event.clientY - drag.startY;
-    if (!drag.moved && Math.hypot(dx, dy) > 4) {
-      drag.moved = true;
-      renderer.domElement.style.cursor = "grabbing";
-    }
-    if (!drag.moved) return;
-    const nextX = clamp(drag.panX + dx, panBounds.maxX);
-    const nextY = clamp(drag.panY + dy, panBounds.maxY);
-    if (nextX !== panX || nextY !== panY) {
-      panX = nextX; panY = nextY;
-      requestFrame();
-    }
+    if (!drag.moved && Math.hypot(dx, dy) > 4) { initialFramePending = false; drag.moved = true; renderer.domElement.style.cursor = "grabbing"; }
+    if (drag.moved) updateCamera({ ...drag.camera, x: drag.camera.x + dx, y: drag.camera.y + dy });
   };
   const onPointerEnd = (event: PointerEvent) => {
     if (!drag || event.pointerId !== drag.pointerId) return;
-    const wasMoved = drag.moved;
-    drag = null;
-    renderer.domElement.style.cursor = drawnScene && (panBounds.maxX > 0 || panBounds.maxY > 0) ? "grab" : "";
-    if (!wasMoved && event.type === "pointerup") dismiss(false);
+    const moved = drag.moved; drag = null; renderer.domElement.style.cursor = "grab";
+    if (!moved && event.type === "pointerup") dismiss(false);
   };
   const onWheel = (event: WheelEvent) => {
-    if (!drawnScene || disposed || failed) return;
-    // Never intercept browser Ctrl+/Cmd+wheel zoom or trackpad pinch gestures.
-    if (event.ctrlKey || event.metaKey) return;
-    if (panBounds.maxX <= 0 && panBounds.maxY <= 0) return;
-    const nextX = clamp(panX - event.deltaX, panBounds.maxX);
-    const nextY = clamp(panY - event.deltaY, panBounds.maxY);
+    if (disposed || failed || event.ctrlKey || event.metaKey) return;
+    initialFramePending = false;
     event.preventDefault();
-    if (nextX !== panX || nextY !== panY) {
-      panX = nextX; panY = nextY;
-      requestFrame();
+    const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? height : 1;
+    if (event.shiftKey || Math.abs(event.deltaX) > Math.abs(event.deltaY)) {
+      updateCamera({ ...graphCamera, x: graphCamera.x - (event.shiftKey ? event.deltaY : event.deltaX) * unit,
+        y: graphCamera.y - (event.shiftKey ? 0 : event.deltaY) * unit });
+    } else {
+      const rect = parent.getBoundingClientRect();
+      updateCamera(zoomAt(graphCamera, graphCamera.zoom * Math.exp(-event.deltaY * unit * 0.002),
+        { x: Number.isFinite(event.clientX) ? event.clientX - rect.left : width / 2,
+          y: Number.isFinite(event.clientY) ? event.clientY - rect.top : height / 2 }));
     }
   };
   const onKey = (event: KeyboardEvent) => {
@@ -1111,7 +998,6 @@ export function createOverviewRenderer(parentValue: unknown, options: OverviewMo
     }
   };
   const onMotion = () => {
-    if (!motion() && !focused && !structuralTransition) for (const cluster of clusters.values()) cluster.depth = cluster.group.scale.x / cluster.layout.scale;
     lastTime = 0;
     clearPulses(); ambient.clearTransient();
     // Pause and reduced motion both consume travelling notices; recent plain
@@ -1119,6 +1005,26 @@ export function createOverviewRenderer(parentValue: unknown, options: OverviewMo
     communications.clear(); liveCommunications.clear();
     requestFrame();
   };
+  const controls = document.createElement("div");
+  controls.setAttribute("role", "group"); controls.setAttribute("aria-label", "Graph navigation");
+  controls.style.cssText = "position:absolute;right:12px;bottom:12px;display:flex;gap:4px;z-index:20;padding:4px;border-radius:10px;box-shadow:0 2px 12px #0002;";
+  const controlButtons: HTMLButtonElement[] = [];
+  const controlActions: Array<[GraphViewAction, string, string]> = [
+    ["zoom-out", "−", "Zoom out graph"], ["zoom-in", "+", "Zoom in graph"],
+    ["reset", "Reset", "Reset readable graph"], ["fit-all", "Fit all", "Fit all projects (schematic)"]];
+  for (const [action, label, title] of controlActions) {
+    const button = document.createElement("button"); button.type = "button";
+    button.textContent = label; button.title = title; button.setAttribute("aria-label", title);
+    button.dataset.overviewCamera = action;
+    button.id = `overview-graph-${action}`;
+    button.style.cssText = "min-width:44px;min-height:44px;padding:8px;border:1px solid;border-radius:7px;font:600 14px system-ui;cursor:pointer;";
+    button.addEventListener("click", () => navigate(action)); controls.appendChild(button); controlButtons.push(button);
+  }
+  const paintControls = () => {
+    controls.style.background = theme.surface;
+    for (const button of controlButtons) { button.style.background = theme.surface; button.style.color = theme.foreground; button.style.borderColor = theme.border; }
+  };
+  paintControls(); parent.appendChild(controls); renderer.domElement.style.cursor = "grab";
   const onContextLost = (event: Event) => { event.preventDefault(); failed = true; options.onError?.("The graphics context was lost. Showing the simple view."); };
   renderer.domElement.addEventListener("pointerdown", background);
   renderer.domElement.addEventListener("webglcontextlost", onContextLost);
@@ -1149,7 +1055,7 @@ export function createOverviewRenderer(parentValue: unknown, options: OverviewMo
       for (const item of delegations.values()) {
         item.line.geometry.dispose(); item.line.material.dispose(); item.arrow.geometry.dispose(); item.arrow.material.dispose();
       }
-      clusters.clear(); delegations.clear(); overlay.dispose(); ambient.dispose(); plane.dispose(); glowTexture.dispose(); renderer.dispose(); renderer.domElement.remove();
+      clusters.clear(); delegations.clear(); controls.remove(); overlay.dispose(); ambient.dispose(); plane.dispose(); glowTexture.dispose(); renderer.dispose(); renderer.domElement.remove();
       parent.style.position = previousPosition; parent.style.overflow = previousOverflow;
   };
   try {
@@ -1160,12 +1066,9 @@ export function createOverviewRenderer(parentValue: unknown, options: OverviewMo
   return {
     update(input) {
       if (disposed || failed) return;
-      const previousScene = drawnScene;
-      drawnScene = input.scene;
-      renderer.domElement.style.touchAction = drawnScene ? "pinch-zoom" : "auto";
-      const next = drawnScene ?? input.view.model;
-      const sceneModeChanged = (previousScene !== undefined) !== (drawnScene !== undefined);
-      const graphChanged = !sameGraph(model, next) || sceneModeChanged;
+      renderer.domElement.style.touchAction = "pinch-zoom";
+      const next = input.view.model;
+      const graphChanged = !sameGraph(model, next);
       const coverageChanged = !sameGraphRecord(model.hosts, next.hosts);
       const removal = compareAuthoritativeMembership(input.catalog);
       if (graphChanged) {
@@ -1221,23 +1124,27 @@ export function createOverviewRenderer(parentValue: unknown, options: OverviewMo
         for (const id of arrivals.keys()) if (hiddenNodes.has(id) || hiddenProjects.has(layout.nodes.get(id)?.projectId ?? "")) arrivals.delete(id);
         discardUnavailableCommunications(Date.now());
       }
-      const workspaceChanged = !!drawnScene && next.workspaces.map(item => item.id).join("\0") !== model.workspaces.map(item => item.id).join("\0");
-      if (input.refit || sceneModeChanged || workspaceChanged) {
+      if (input.refit) {
+        initialFramePending = next.nodes.length === 0;
         // The retained event ring is a consumed baseline on Apply/reveal, never
         // a queue to replay. Later observations are admitted normally.
         activity.discard(input.catalog.events, Date.now()); bubbles.discard(input.catalog.events, Date.now());
         consumeCommunicationEvents(input.catalog.events, Date.now());
         communications.clear(); liveCommunications.clear(); pendingRemoval = null;
-        panX = 0; panY = 0;
+        cameraReady = false;
         if (input.refit) {
-          focused = null; focusAnchors.clear();
+          focused = null; cameraHistory.clear();
           fitRequested = true;
         }
         for (const cluster of clusters.values()) cluster.simulation = { ...cluster.displayed };
-        structuralTransition = true; delegationPlanDirty = true; delegationDirty = true;
+        structuralTransition = true; delegationDirty = true;
       }
       if (graphChanged && !input.refit && (removal.scopes || removal.nodes)) pendingRemoval = removal;
       if (anyHostLive() !== next.hosts.some(host => host.connection === "connected")) lastTime = 0;
+      if (initialFramePending && next.nodes.length > 0) {
+        initialFramePending = false;
+        cameraReady = false;
+      }
       const agentsChanged = model.nodes !== next.nodes;
       catalog = input.catalog; view = input.view; model = next;
       if (graphChanged) {
@@ -1254,15 +1161,15 @@ export function createOverviewRenderer(parentValue: unknown, options: OverviewMo
       try {
         if (selected && !selectionAllowed(selected)) setSelection(null);
         if (graphChanged || coverageChanged || protectedGroupChanged || input.refit) rebuildLayout();
-        else if (!drawnScene && focused && (focused.kind === "logical-project" ? logicalScopeRemoved(catalog, focused.id, focused.memberHostIds) : authoritative(focused.id)) && !layout.nodes.has(focused.id)) applyFocus(null, true, false);
+        else if (focused && (focused.kind === "logical-project" ? logicalScopeRemoved(catalog, focused.id, focused.memberHostIds) : authoritative(focused.id)) && !layout.nodes.has(focused.id)) applyFocus(null, true, false);
         acceptEvents(); eventsDirty = true;
         if (graphChanged) discardUnavailableCommunications(Date.now());
-        requestFrame(input.refit || sceneModeChanged || changedHosts.size > 0);
+        requestFrame(input.refit || changedHosts.size > 0);
       }
       catch (error) { failed = true; options.onError?.(error instanceof Error ? error.message : "The graph layout is unavailable."); }
     },
     updateTheme(next) {
-      theme = next; overlay.updateTheme(next); ambient.updateTheme(next); communications.updateTheme(next);
+      theme = next; paintControls(); overlay.updateTheme(next); ambient.updateTheme(next); communications.updateTheme(next);
       for (const pulse of pulses) {
         const node = model.nodes.find(candidate => candidate.id === pulse.nodeId);
         if (node) pulse.light.setColour(statusColour(node, next));
@@ -1271,22 +1178,11 @@ export function createOverviewRenderer(parentValue: unknown, options: OverviewMo
     },
     setAppearance(next) {
       if (JSON.stringify(next) === JSON.stringify(appearance)) return;
-      const previousDepth = policy.depthStrength;
       appearance = next; policy = appearancePolicy(next); ambient.setAppearance(next);
-      if (policy.depthStrength !== previousDepth) {
-        layoutEngine.setDepthReservation(0.1 * policy.depthStrength);
-        delegationPlanDirty = true;
-        rebuildLayout();
-        // An explicit preference may change the permitted envelope. Resolve it
-        // immediately when motion is paused, otherwise use the normal transition.
-        for (const cluster of clusters.values()) cluster.depth = 1 +
-          (scaleForElevation(cluster.fullViewElevation, cluster.depthRange) - 1) * policy.depthStrength;
-        structuralTransition = true;
-        if (focused) rememberFocusAnchors(true);
-      }
       requestFrame();
     },
-    setFocus, setSelection,
+    setFocus, setSelection, navigate, getCamera: () => ({ ...graphCamera }),
+    getCameraHistory: () => new Map([...cameraHistory, [scopeKey(focused), { ...graphCamera }]]),
     setGroups(next) {
       const same = next.size === groupPreferences.size && [...next].every(([id, state]) => groupPreferences.get(id) === state);
       if (same) return;

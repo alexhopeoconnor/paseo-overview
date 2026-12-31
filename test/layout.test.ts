@@ -93,7 +93,7 @@ describe("project-root layout", () => {
       ? { ...item, state: "finished" as const } : item) };
     const after = engine.update(updated, 1400, 1000, null, options);
     expect(after.nodes.get(parent)!.controlBounds!.width).toBeGreaterThan(before.nodes.get(parent)!.controlBounds!.width);
-    expect(after.nodes.get(parent)!.controlBounds!.height).toBe(28);
+    expect(after.nodes.get(parent)!.controlBounds!.height).toBeGreaterThanOrEqual(44);
     expect(after.delegationEdges).not.toBe(before.delegationEdges);
     const padding = Math.min(graphMetrics.viewportPadding, 1400 / 12, 1000 / 12);
     const viewport = { x: padding, y: padding, width: 1400 - padding * 2, height: 1000 - padding * 2 };
@@ -130,7 +130,9 @@ describe("project-root layout", () => {
     valid(result);
     // The denser active fixture has larger avatars than the old circle nodes.
     // Assert readable output dimensions instead of its previous arbitrary scale.
-    const scale = result.projects[0]!.scale;
+    const readable = new StableLayout().update(complete, 1196, 1173, null, { readable: true });
+    const scale = readable.projects[0]!.scale;
+    expect(scale).toBe(1);
     expect(scale * nodeAppearance.agent.emojiSize).toBeGreaterThanOrEqual(16);
     expect(scale * graphMetrics.workspace.fontSize).toBeGreaterThanOrEqual(13);
   });
@@ -362,9 +364,9 @@ describe("project-root layout", () => {
     value.edges = [{ id: "delegation", source: "a:w0:0", target: "remote-child", kind: "delegation" }];
     const result = new StableLayout().update(value, 1200, 900);
     expect(result.nodes.get("managed-child")!.role).toBe("subagent");
-    expect(result.nodes.get("managed-child")!.body.width).toBe(34);
+    expect(result.nodes.get("managed-child")!.body.width).toBe(nodeAppearance.subagent.outerSize);
     expect(result.nodes.get("remote-child")!.role).toBe("agent");
-    expect(result.nodes.get("remote-child")!.body.width).toBe(32);
+    expect(result.nodes.get("remote-child")!.body.width).toBe(nodeAppearance.agent.size);
     valid(result);
   });
 });

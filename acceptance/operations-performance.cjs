@@ -30,8 +30,8 @@ function summarize(values) {
 function readConfig(env = process.env) {
   const mode = env.OVERVIEW_PERF_MODE || 'both';
   assert.ok(['both', 'baseline', 'candidate'].includes(mode), 'OVERVIEW_PERF_MODE must be both, baseline, or candidate');
-  const repetitions = Number(env.OVERVIEW_PERF_REPETITIONS || 12);
-  assert.ok(Number.isInteger(repetitions) && repetitions >= 10, 'OVERVIEW_PERF_REPETITIONS must be an integer >= 10');
+  const repetitions = Number(env.OVERVIEW_PERF_REPETITIONS || 30);
+  assert.ok(Number.isInteger(repetitions) && repetitions >= 30, 'OVERVIEW_PERF_REPETITIONS must be an integer >= 30');
   const output = env.OVERVIEW_PERF_OUTPUT || env.OVERVIEW_ACCEPTANCE_OUTPUT || '/out';
   const baselineBundle = env.OVERVIEW_PERF_BASELINE_BUNDLE || '/baseline-output/operations-baseline.js';
   const candidateBundle = env.OVERVIEW_PERF_CANDIDATE_BUNDLE || '/out/operations-candidate.js';
@@ -57,6 +57,20 @@ function readConfig(env = process.env) {
 
 function sha256(file) {
   return crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+}
+
+function executionResources() {
+  const read = file => { try { return fs.readFileSync(file, 'utf8').trim(); } catch { return null; } };
+  const stat = read('/sys/fs/cgroup/cpu.stat');
+  return {
+    capturedAt: new Date().toISOString(),
+    loadavg: read('/proc/loadavg'),
+    cpuMax: read('/sys/fs/cgroup/cpu.max'),
+    memoryMax: read('/sys/fs/cgroup/memory.max'),
+    cpuStat: stat ? Object.fromEntries(stat.split('\n').map(line => {
+      const [key, value] = line.split(/\s+/); return [key, Number(value)];
+    })) : null,
+  };
 }
 
 async function readCdpMetrics(cdp) {
@@ -111,16 +125,7 @@ async function stopRafSampler(page) {
 }
 
 async function waitForUsable(page, bundleKind, expectedProjectCards) {
-  if (bundleKind === 'baseline') {
-    await page.locator('[data-overview-kind="agent"]').first().waitFor({ timeout: 30_000 });
-  } else {
-    await page.getByTestId('overview-operational').waitFor({ timeout: 30_000 });
-    await page.locator('[id^="overview-agent-"]').first().waitFor({ timeout: 30_000 });
-    if (expectedProjectCards > 0) {
-      await page.waitForFunction(min => document.querySelectorAll('[data-testid^="overview-project-card:"]').length >= min,
-        expectedProjectCards, { timeout: 30_000 });
-    }
-  }
+  await page.locator('[data-overview-kind="agent"]').first().waitFor({ timeout: 30_000 });
   await settle(page);
 }
 
@@ -133,28 +138,36 @@ async function collectResourceCounts(page) {
       const debug = gl?.getExtension?.('WEBGL_debug_renderer_info');
       webglRenderer = debug ? gl.getParameter(debug.UNMASKED_RENDERER_WEBGL) : gl?.getParameter?.(gl.RENDERER) ?? null;
     }
+    const represented = [...document.querySelectorAll('[data-overview-kind]')].flatMap(node =>
+      ['agent', 'provider-subagent'].includes(node.dataset.overviewKind) ? [node.dataset.overviewId]
+        : node.dataset.overviewKind === 'completed-group' ? JSON.parse(node.dataset.overviewMembers || '[]') : []);
+    const unique = new Set(represented);
+    const expected = globalThis.__overviewOperations.snapshot().model.nodes.map(node => node.id);
+    const missingIds = expected.filter(id => !unique.has(id));
+    if (missingIds.length || unique.size !== expected.length || represented.length !== unique.size)
+      throw new Error(`Graph benchmark lost/duplicated identities: ${JSON.stringify({ missingIds, represented: represented.length, unique: unique.size, expected: expected.length })}`);
     return {
       domNodes: document.querySelectorAll('*').length,
       canvases: document.querySelectorAll('canvas').length,
       taskRows: document.querySelectorAll('[data-testid^="overview-agent:"]').length,
       overlayNodes: document.querySelectorAll('[data-overview-id]').length,
       projectCards: document.querySelectorAll('[data-testid^="overview-project-card:"]').length,
+      representedModelNodes: unique.size,
+      missingIds,
       webglRenderer,
     };
   });
 }
 
 async function measureSelections(page, bundleKind, targetId, repetitions) {
-  const selector = bundleKind === 'baseline'
-    ? `[data-overview-id="${targetId}"]`
-    : `[data-testid="overview-agent:${targetId}"]`;
+  const selector = `[data-overview-id="${targetId}"]`;
   const target = page.locator(selector);
   await target.waitFor({ state: 'visible', timeout: 15_000 });
 
   const samples = [];
   for (let round = 0; round < repetitions + 1; round++) {
     const warmup = round === 0;
-    await target.scrollIntoViewIfNeeded();
+    await target.focus();
     await settle(page);
     const box = await target.boundingBox();
     assert.ok(box && box.width > 0 && box.height > 0, `Missing target box for ${selector}`);
@@ -179,7 +192,7 @@ async function measureSelections(page, bundleKind, targetId, repetitions) {
         const panel = document.querySelector('[data-testid="overview-selection"]');
         if (!panel) return false;
         const rect = panel.getBoundingClientRect();
-        if (rect.width <= 0 || rect.height <= 0) return false;
+        if (rect.width <= 0 || rect.height <= 0 || getComputedStyle(panel).visibility === 'hidden') return false;
         if (probe.inspectorAt === null) {
           probe.inspectorAt = performance.now();
           requestAnimationFrame(() => requestAnimationFrame(() => {
@@ -223,6 +236,10 @@ async function measureSelections(page, bundleKind, targetId, repetitions) {
       pointerToPaintedMs: ackOrigin !== null && probe.paintedAt !== null ? probe.paintedAt - ackOrigin : null,
       automationWallMs,
     };
+    assert.equal(sample.hitSameOrChild, true, `Selection sample ${round} must hit the target node`);
+    assert.ok(Number.isFinite(sample.pointerToInspectorMs) && sample.pointerToInspectorMs >= 0
+      && Number.isFinite(sample.pointerToPaintedMs) && sample.pointerToPaintedMs >= 0,
+    `Selection sample ${round} needs complete event-to-render timestamps`);
     if (!warmup) samples.push(sample);
 
     await page.getByTestId('overview-details-close').click();
@@ -244,7 +261,7 @@ async function measureSelections(page, bundleKind, targetId, repetitions) {
 
 async function measurePassivePreviewUpdates(page, cdp, bundleKind, targetNodeId) {
   const projectRects = () => page.evaluate(kind => {
-    const selector = kind === 'baseline' ? '[data-overview-kind="project"]' : '[data-testid^="overview-project-card:"]';
+    const selector = '[data-overview-kind="project"]';
     return [...document.querySelectorAll(selector)].map(element => {
       const rect = element.getBoundingClientRect();
       return {
@@ -324,7 +341,7 @@ async function measurePassivePreviewUpdates(page, cdp, bundleKind, targetNodeId)
       maxProjectGeometryDeltaPx = Math.max(maxProjectGeometryDeltaPx, Math.abs(right[axis] - left[axis]));
     }
   }
-  assert.ok(maxProjectGeometryDeltaPx < 0.5, `Passive preview updates moved project geometry by ${maxProjectGeometryDeltaPx}px`);
+  if (bundleKind === 'candidate') assert.ok(maxProjectGeometryDeltaPx < 0.5, `Passive preview updates moved project geometry by ${maxProjectGeometryDeltaPx}px`);
 
   return {
     updates: 5,
@@ -339,6 +356,51 @@ async function measurePassivePreviewUpdates(page, cdp, bundleKind, targetNodeId)
     resourcesAfter,
     limitation: 'Observed via DOM MutationObserver, project bounding-box stability, and CDP metrics without altering product/entry instrumentation.',
   };
+}
+
+async function measureNavigation(page, bundleKind) {
+  if (bundleKind === 'baseline') return { available: false, reason: 'Predecessor main graph has no pan/zoom controls' };
+  const rows = [];
+  for (const kind of ['wheel', 'drag']) for (let round = 0; round < 8; round++) {
+    const point = await page.evaluate(() => {
+      const canvas = document.querySelector('canvas'), box = canvas.getBoundingClientRect();
+      for (const dx of [12, 30, box.width / 2]) for (const dy of [12, 30, box.height / 2]) {
+        const x = box.x + dx, y = box.y + dy;
+        if (document.elementFromPoint(x, y) === canvas) return { x, y };
+      }
+      throw new Error('No unobstructed graph background point');
+    });
+    await page.evaluate(kind => {
+      const root = document.querySelector('[data-testid="overview-canvas-host"]');
+      const probe = { started: null, changed: null, painted: null };
+      window.__graphNavigationProbe = probe;
+      const start = () => { probe.started ??= performance.now(); };
+      const event = kind === 'wheel' ? 'wheel' : 'pointermove';
+      root.addEventListener(event, start, { capture: true });
+      const observer = new MutationObserver(records => {
+        if (probe.started === null || probe.changed !== null || !records.some(record => record.target.hasAttribute?.('data-overview-id'))) return;
+        probe.changed = performance.now();
+        requestAnimationFrame(() => requestAnimationFrame(() => { probe.painted = performance.now(); }));
+      });
+      observer.observe(root, { subtree: true, attributes: true, attributeFilter: ['style'] });
+      window.__stopGraphNavigationProbe = () => { observer.disconnect(); root.removeEventListener(event, start, true); };
+    }, kind);
+    await page.mouse.move(point.x, point.y);
+    if (kind === 'wheel') await page.mouse.wheel(0, round % 2 ? 70 : -70);
+    else {
+      // Start timing after positioning, from the first drag move.
+      await page.evaluate(() => { window.__graphNavigationProbe.started = null; });
+      await page.mouse.down(); await page.mouse.move(point.x + (round % 2 ? -8 : 24), point.y + 18); await page.mouse.up();
+    }
+    await page.waitForFunction(() => window.__graphNavigationProbe.painted !== null);
+    rows.push(await page.evaluate(({ kind, round }) => {
+      window.__stopGraphNavigationProbe(); const p = window.__graphNavigationProbe;
+      return { kind, round, eventToGeometryMs: p.changed - p.started, eventToPaintedMs: p.painted - p.started };
+    }, { kind, round }));
+  }
+  await page.locator('[data-overview-camera="reset"]').click(); await settle(page);
+  return { available: true, samples: rows, wheel: summarize(rows.filter(r => r.kind === 'wheel').map(r => r.eventToPaintedMs)),
+    drag: summarize(rows.filter(r => r.kind === 'drag').map(r => r.eventToPaintedMs)) };
 }
 
 async function runBundle(chromium, bundleKind, bundlePath, repetitions) {
@@ -381,6 +443,7 @@ async function runBundle(chromium, bundleKind, bundlePath, repetitions) {
     assert.ok(errorNode && errorNode.kind === 'agent', `Expected managed error anchor node: ${errorNodeId}`);
 
     const selection = await measureSelections(page, bundleKind, errorNodeId, repetitions);
+    const navigation = await measureNavigation(page, bundleKind);
     const passiveUpdates = await measurePassivePreviewUpdates(page, cdp, bundleKind, initialSnap.anchors.workingNodeId);
 
     // Sparse fleet sample via updateModel (<= 2 workspaces), before stress().
@@ -417,16 +480,8 @@ async function runBundle(chromium, bundleKind, bundlePath, repetitions) {
         nodeCount: keepNodes.length,
       };
     }, { targetId: errorNodeId, workingId: initialSnap.anchors.workingNodeId });
-    if (bundleKind === 'baseline') {
-      await page.waitForFunction(expected => document.querySelectorAll('[data-overview-kind="agent"]').length === expected.nodeCount
-        && document.querySelectorAll('[data-overview-kind="workspace"]').length === expected.workspaceCount, sparseStart, { timeout: 30_000 });
-    } else {
-      await page.waitForFunction(expected => {
-        const cards = document.querySelectorAll('[data-testid^="overview-project-card:"]').length;
-        const rows = document.querySelectorAll('[id^="overview-agent-"]').length;
-        return cards >= 1 && cards <= expected.projectCount && rows === expected.nodeCount;
-      }, sparseStart, { timeout: 30_000 });
-    }
+    await page.waitForFunction(expected => document.querySelectorAll('[data-overview-kind="agent"]').length === expected.nodeCount
+      && document.querySelectorAll('[data-overview-kind="workspace"]').length === expected.workspaceCount, sparseStart, { timeout: 30_000 });
     await settle(page);
     const sparseRenderedMs = await page.evaluate(start => performance.now() - start, sparseStart.start);
     const sparseCdpAfter = await readCdpMetrics(cdp);
@@ -441,13 +496,8 @@ async function runBundle(chromium, bundleKind, bundlePath, repetitions) {
       globalThis.__overviewOperations.stress();
       return start;
     });
-    if (bundleKind === 'baseline') {
-      await page.waitForFunction(() => document.querySelectorAll('[data-overview-kind="workspace"]').length > 10
-        && document.querySelectorAll('[data-overview-kind="agent"]').length > 10, null, { timeout: 30_000 });
-    } else {
-      await page.waitForFunction(() => document.querySelectorAll('[data-testid^="overview-project-card:"]').length >= 30
-        && document.querySelectorAll('[id^="overview-agent-"]').length > 0, null, { timeout: 30_000 });
-    }
+    await page.waitForFunction(() => document.querySelectorAll('[data-overview-kind="workspace"]').length > 10
+      && document.querySelectorAll('[data-overview-kind="agent"]').length > 10, null, { timeout: 30_000 });
     await settle(page);
     const stressRenderedMs = await page.evaluate(start => performance.now() - start, stressStart);
     const stressCdpAfter = await readCdpMetrics(cdp);
@@ -473,7 +523,9 @@ async function runBundle(chromium, bundleKind, bundlePath, repetitions) {
         cdp: diffCdpMetrics(cdpBeforeLoad, cdpAfterLoad),
         raf: representativeRaf,
       },
-      selection,
+      selection, navigation,
+      selectionTarget: { p95Ms: 200, actualMs: selection.pointerToPaintedMs.p95,
+        passed: selection.pointerToPaintedMs.p95 <= 200, metric: 'pointerdown to inspector plus two animation frames' },
       passiveUpdates,
       sparse: {
         projects: sparseStart.projectCount,
@@ -536,6 +588,9 @@ function compactSummary(run) {
       pointerToPaintedMs: run.selection.pointerToPaintedMs,
       automationWallMs: run.selection.automationWallMs,
     },
+    selectionTarget: run.selectionTarget,
+    navigation: run.navigation,
+    resourceContext: run.resourceContext,
     passiveUpdates: {
       updates: run.passiveUpdates.updates,
       maxProjectGeometryDeltaPx: run.passiveUpdates.maxProjectGeometryDeltaPx,
@@ -566,8 +621,10 @@ async function main() {
   await fsp.mkdir(config.output, { recursive: true });
   const { chromium } = require('/fork/node_modules/playwright');
   const results = {
-    schemaVersion: 1,
-    environment: 'Headless software-rendered Chromium (SwiftShader) with actual OverviewScreen and stubbed SDK hosts/settings/observer; software timings are relative matched observations, not GPU or physical-device proof.',
+    schemaVersion: 2,
+    environment: 'Headless software-rendered Chromium (SwiftShader) with actual OverviewScreen MAIN GRAPH, both session-preset Graph/motion paused via OVERVIEW_BENCHMARK_GRAPH=1 (no product mutation), and stubbed SDK hosts/settings/observer; software timings are relative matched observations, not GPU or physical-device proof.',
+    timingMeaning: 'The legacy readableMs field means first rendered graph plus two animation frames. It does not certify visual readability; that is measured separately by graph-readability.cjs.',
+    cameraMeaning: 'Both modes use their own main-Graph default camera: baseline fit-all, candidate readable framing. All model identities must remain represented, including folded groups; offscreen clipping differs. These are whole-view timings, not isolated algorithm benchmarks.',
     viewport: VIEWPORT,
     deviceScaleFactor: 1,
     reducedMotion: 'reduce',
@@ -579,17 +636,28 @@ async function main() {
   };
 
   for (const [kind, file] of Object.entries(config.bundles)) {
+    const before = executionResources();
     const run = await runBundle(chromium, kind, file, config.repetitions);
+    const after = executionResources();
+    run.resourceContext = { before, after, cpuStatDelta: before.cpuStat && after.cpuStat
+      ? Object.fromEntries(Object.keys(after.cpuStat).map(key => [key, after.cpuStat[key] - (before.cpuStat[key] || 0)])) : null };
     results.runs[kind] = run;
     results.compact[kind] = compactSummary(run);
+    // Keep completed observations if a later harness step fails. This partial
+    // record is never presented as a successful matched run.
+    await fsp.writeFile(path.join(config.output, 'operations-performance-partial.json'),
+      JSON.stringify({ ...results, complete: false }, null, 2) + '\n');
   }
 
   const outFile = path.join(config.output, 'operations-performance-results.json');
   const summaryFile = path.join(config.output, 'operations-performance-summary.json');
   await fsp.writeFile(outFile, JSON.stringify(results, null, 2) + '\n');
+  await fsp.unlink(path.join(config.output, 'operations-performance-partial.json')).catch(() => {});
   await fsp.writeFile(summaryFile, JSON.stringify({
     schemaVersion: results.schemaVersion,
     environment: results.environment,
+    timingMeaning: results.timingMeaning,
+    cameraMeaning: results.cameraMeaning,
     viewport: results.viewport,
     deviceScaleFactor: results.deviceScaleFactor,
     reducedMotion: results.reducedMotion,

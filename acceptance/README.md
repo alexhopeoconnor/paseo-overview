@@ -1,22 +1,143 @@
-# Operational acceptance additions
+# Operational and graph-first acceptance additions
 
-The 0.14.0 default is the readable Overview surface; Spatial is explicitly selected
-for existing renderer checks. `operations-fixture.ts` adds a synthetic 30-root,
-50-copy, 49-workspace, 319-agent, three-host catalogue and a 1,000-agent stress
-case. The older renderer fixtures remain unchanged. Operational checks exercise
-actual screen navigation with fixture observation; this is separate from the
-prepared payload running on an exact packaged host. Screenshot inspection,
-keyboard task completion and actual browser zoom evidence supplement geometry
-assertions. RN-Web and Hermes evidence do not establish physical-device acceptance.
+The 0.15.0 candidate is graph-first: a fresh session opens Graph with direct
+Graph/Cards controls, and Cards is the secondary full-width view. `operations-fixture.ts`
+retains the synthetic 30-root, 50-copy, 49-workspace, 319-agent, three-host catalogue
+and 1,000-agent stress case. `graph-density-fixture.ts` adds a screenshot-shaped
+synthetic catalogue: 31 displayed roots over 51 host-local project copies, 52
+workspaces and 354 displayed agents across three hosts (104 managed and 250 native),
+with sparse and crowded projects, duplicate names and offline/unknown coverage.
+`graph-readability-entry.ts` is a fixture-only entry for the actual main
+`createOverviewRenderer`; it adds no product debug hook. These checks exercise the
+main renderer or actual screen with sanitised fixtures; they are separate from a
+prepared payload running on an exact packaged host. Screenshot inspection, keyboard
+completion, actual browser zoom and RN-Web/Hermes evidence supplement geometry
+assertions, but do not establish physical-device acceptance or hardware performance.
 
-The new runners are:
+The focused runners are:
 
-- `operations-native.cjs`: the actual `OverviewScreen` native branch through React Native Web. A fixture-only entry sets `Platform.OS` to iOS before loading the screen. It checks readable startup, native Spatial drill-down/Back history, managed-chat routing and observer/settings preservation. SDK services and Modal are stand-ins; this is not physical-device or DOM-free evidence.
-- `operations.cjs`: real `OverviewScreen` with fixture observation, settings and SDK Modal stand-ins. It verifies readable navigation, exact chat targets, return anchors, coverage, responsive panel switching and view disposal. Outputs go to `OVERVIEW_ACCEPTANCE_OUTPUT` (default `/out`). `OVERVIEW_UI_ONLY=1` skips the 1,000-agent stress check; `BUILD_ONLY=1` bundles without opening a browser; `KEEP_BUNDLES=1` retains generated bundles after a browser run; `OVERVIEW_BASELINE_SOURCE` selects an archived source snapshot. Run `operations-zoom.cjs` separately for actual browser zoom verification.
-- `operations-zoom.cjs`: invokes `operations.cjs` with `BUILD_ONLY=1 KEEP_BUNDLES=1` to build `operations-candidate.js`, then uses an isolated full Chromium profile (`channel: 'chromium'`), loopback HTTP origin and task-only MV3 extension to set and read actual browser zoom via `chrome.tabs.setZoom/getZoom`. A passing result requires zoom 2, changed CSS viewport/DPR, visible task content, working context/Find/inspector/Back controls and focus return. CSS zoom and page-scale emulation are not substitutes.
-- `operations-performance.cjs`: matched baseline/candidate bundles selected by `OVERVIEW_PERF_BASELINE_BUNDLE` (default `/baseline-output/operations-baseline.js`) and `OVERVIEW_PERF_CANDIDATE_BUNDLE` (default `/out/operations-candidate.js`), with `OVERVIEW_PERF_MODE` (`both`, `baseline`, or `candidate`), `OVERVIEW_PERF_REPETITIONS` (`>= 10`, default `12`), `OVERVIEW_PERF_OUTPUT` (default `OVERVIEW_ACCEPTANCE_OUTPUT` or `/out`), and optional source metadata (`OVERVIEW_PERF_BASELINE_SOURCE`, `OVERVIEW_PERF_BASELINE_SOURCE_SHA`, `OVERVIEW_PERF_CANDIDATE_SOURCE`, `OVERVIEW_PERF_CANDIDATE_SOURCE_SHA`). It records the configured number of measured selections after warmup (12 by default), first content, preview-only updates, sparse and 1,000-agent cases, separating in-browser event-to-paint latency from automation time. Run both sequentially without concurrent browser verification. Software-rendered results are diagnostics, not hardware acceptance.
+- `operations.cjs`: shared actual-screen bundler for `operations-entry.tsx`. Outputs
+  `operations-candidate.js`, or `operations-baseline.js` with
+  `OVERVIEW_BASELINE_SOURCE`, under `OVERVIEW_ACCEPTANCE_OUTPUT` (default `/out`).
+  With `BUILD_ONLY=1`, or whenever `OVERVIEW_BASELINE_SOURCE` is set, it only builds
+  and retains the bundle. The default candidate run builds, then executes `cards.cjs`
+  against that bundle with `OVERVIEW_CARDS_OUTPUT` or `/out/cards`. `KEEP_BUNDLES=1`
+  retains the candidate bundle; otherwise it is removed after the run.
+- `cards.cjs`: actual-browser Cards checks using the bundle from `operations.cjs`
+  (`OVERVIEW_CARDS_BUNDLE`, default `/out/operations-candidate.js`;
+  `OVERVIEW_CARDS_OUTPUT`, default `/out/cards`). It checks 1075/640/390/320-pixel
+  full-width grids, 12px+ text, 44px targets, no global task list or local status
+  controls, Status filtering at project/workspace/workspace-row scope with totals
+  retained, host-qualified rows, inspector/list retention, selected-excluded state
+  and Clear, exact-host Open chat, keyboard rows, Graph/Cards list restoration, Back
+  focus and passive observer/settings behavior. Writes `cards-results.json`.
+- `graph-screen.cjs`: fresh-default main-graph screen proof. It asks `operations.cjs`
+  for `BUILD_ONLY=1 KEEP_BUNDLES=1`, serves the bundle on loopback and uses an isolated
+  Chromium profile plus a task-only MV3 extension with `chrome.tabs.setZoom/getZoom`.
+  It checks fresh Graph default, camera controls (`data-overview-camera`),
+  Reset/Fit all, plain-wheel graph zoom versus host browser zoom, selection focus
+  return, project -> workspace -> Back camera restoration at zoom 1 (1080x890, DPR 1)
+  and actual tab zoom 2 (540x445, DPR 2), keyboard camera operation and final tab
+  zoom. Requires writable `OVERVIEW_ACCEPTANCE_OUTPUT` (default `/out`) and writes
+  `graph-screen-results.json` plus screenshots. CSS zoom and CDP page-scale emulation
+  are not substitutes.
+- `graph-readability.cjs`: capture-only paired baseline/candidate main-graph snapshots
+  and screenshots at `OVERVIEW_GRAPH_VIEWPORTS` (default `1075x838,1440x900`) for
+  `OVERVIEW_GRAPH_FIXTURES` (default `representative,stress`: 319 and 1,000 nodes;
+  add `density` for the 31-project/51-copy/52-workspace/354-agent reproduction).
+  `OVERVIEW_GRAPH_MODE` selects `baseline` or `candidate`; `OVERVIEW_GRAPH_SOURCE`
+  defaults to `/baseline` for baseline mode and `/plugin` otherwise, and
+  `OVERVIEW_GRAPH_ENTRY` defaults to `/plugin/acceptance/graph-readability-entry.ts`.
+  `OVERVIEW_GRAPH_LABEL` names outputs; baseline variants default to `native,matched`
+  and candidate variants to `source` (`OVERVIEW_GRAPH_VARIANTS`).
+  `OVERVIEW_GRAPH_ACTIVITY_WAIT_MS` (>=100, default 700) controls activity settling;
+  `OVERVIEW_GRAPH_OUTPUT`/`OVERVIEW_ACCEPTANCE_OUTPUT` default `/out`; optional
+  `OVERVIEW_GRAPH_SOURCE_COMMIT`/`OVERVIEW_GRAPH_SOURCE_SHA` and
+  `OVERVIEW_GRAPH_SOURCE_LABEL` record provenance. It records glyph/font/target CSS
+  sizes, represented IDs, layout footprints, route/camera alignment, activity geometry
+  deltas and hashes. It validates harness health but does not assert candidate
+  thresholds. Writes `graph-readability-<label>-summary.json`, snapshot JSON and
+  screenshots. Mount `/baseline` read-only for baseline and `/plugin` read-only for
+  candidate.
+- `graph-interactions.cjs`: actual headless Chromium pointer/wheel/keyboard/media
+  acceptance of the ordinary main graph, with no scoped renderer or Cards diversion.
+  `OVERVIEW_GRAPH_SOURCE` defaults to `/plugin`,
+  `OVERVIEW_GRAPH_ENTRY` to `/plugin/acceptance/graph-readability-entry.ts`,
+  `OVERVIEW_GRAPH_OUTPUT`/`OVERVIEW_ACCEPTANCE_OUTPUT` to `/out`, and
+  `OVERVIEW_GRAPH_BASELINE` to `/baseline` for the optional baseline completed-group
+  metrics reference. It asserts 44px camera and hit targets, Reset zoom 1 versus
+  Fit all, drag threshold and no deselect on drag, <=1px pointer-anchored wheel zoom,
+  Shift/horizontal pan, unprevented Ctrl/Meta wheel passthrough, offscreen keyboard
+  reveal through the camera rather than scroll, all 33 roots reachable, focus/Back
+  camera and selection return, 14px tooltips, light/dark alignment, reduced-motion
+  startup/runtime behavior, <=0.5px activity geometry stability, 44px collapse
+  controls, a dense 72+-agent workspace without task-list diversion, and 354-node
+  density representation/alignment. Writes `graph-interactions.json`.
+- `graph-firefox.cjs`: isolated Firefox software run, headless by default with
+  `OVERVIEW_FIREFOX_HEADFUL=1` for headful, of the main graph at 1075x838 and 390x740
+  with reduced motion. It checks four 44px camera controls inside the viewport,
+  keyboard Enter zoom, Reset/re-layout, project focus/Escape camera restoration,
+  Shift+Tab offscreen reveal through the camera with zero parent/overlay scroll, no
+  page errors and canvas disposal. Writes `graph-firefox-results.json`, screenshots
+  and a scratch bundle under `OVERVIEW_ACCEPTANCE_OUTPUT` (default `/out`). This is
+  isolated software Firefox, not hardware/Firefox performance or full-host-shell
+  evidence.
+- `operations-native.cjs`: actual `OverviewScreen` iOS branch through React Native
+  Web at 390x844, DPR 2, reduced motion. It checks fresh Graph default in the native
+  touch graph with no canvas, switching to Cards, the 30-project grid with per-host
+  Unassigned areas and no horizontal overflow, 12px+ text and 44px targets, project -> host-grouped
+  workspace -> agent navigation, native subagent correct-managed-chat target,
+  inspector Close returning focus to the row, Back focus, and one observer with no
+  settings writes. SDK services and Modal are stand-ins; this is not physical-device,
+  DOM-free or Hermes evidence.
+- `operations-zoom.cjs`: separate actual-browser-zoom screen runner using the same
+  isolated extension approach. It is not a substitute for `graph-screen.cjs` graph
+  camera checks.
+- `operations-performance.cjs`: matched main-Graph benchmark through actual
+  `OverviewScreen`, with at least 30 pointer selections after warmup. Build both
+  bundles with `BUILD_ONLY=1 OVERVIEW_BENCHMARK_GRAPH=1`; this fixture-only switch
+  presets Graph and paused motion in each source's own session store. It does not
+  modify product files. The baseline otherwise retains its original fit-all graph.
+  The runner measures open/selection, candidate wheel/drag response, passive updates,
+  sparse and 1,000-agent transitions, frame intervals and resources. It reports the
+  200 ms pointer-to-painted-inspector p95 target without hiding misses. Set
+  `OVERVIEW_PERF_MODE=both|baseline|candidate`, `OVERVIEW_PERF_REPETITIONS` (minimum
+  30), `OVERVIEW_PERF_OUTPUT`, `OVERVIEW_PERF_BASELINE_BUNDLE`, and
+  `OVERVIEW_PERF_CANDIDATE_BUNDLE`; optional `OVERVIEW_PERF_BASELINE_SOURCE`,
+  `OVERVIEW_PERF_BASELINE_SOURCE_SHA`, `OVERVIEW_PERF_CANDIDATE_SOURCE` and
+  `OVERVIEW_PERF_CANDIDATE_SOURCE_SHA` record provenance. Runs are sequential on
+  matched resources with other task browser jobs stopped. Software-rendered timing
+  is not hardware or human-task evidence. The runner records CPU quota/throttling
+  and host load, and requires exact represented identities, including folded groups.
+  The legacy `readableMs` field measures first rendered content, not visual quality;
+  the two versions retain their own Graph camera defaults. Earlier 0.14 Cards timings
+  are historical.
 
-The fixture has the same fleet cardinalities as the review screenshot, with synthetic names and representative statuses; it does not reproduce the screenshot's working/unread distribution. Compact panels and 200% browser zoom need task completion and screenshot inspection, not only overflow checks. Custom non-hex palettes and physical devices remain separate accessibility checks.
+
+The fixtures retain the review catalogue cardinalities, with synthetic names,
+messages and statuses. Graph readability depends on actual glyph, font and hit-target
+measurements at the readable camera, compact widths and 200% browser zoom; inspect the
+saved screenshots and geometry evidence rather than relying on overflow checks. Custom
+non-hex palettes and physical devices remain separate accessibility checks.
+
+Use the pinned container mounts described below (`/fork`, read-only `/plugin`,
+writable `/out`, host fonts and the Playwright cache env). Typical graph-first runs:
+
+```bash
+OVERVIEW_ACCEPTANCE_OUTPUT=/out node /plugin/acceptance/graph-interactions.cjs
+OVERVIEW_ACCEPTANCE_OUTPUT=/out node /plugin/acceptance/graph-screen.cjs
+OVERVIEW_ACCEPTANCE_OUTPUT=/out node /plugin/acceptance/graph-firefox.cjs
+OVERVIEW_ACCEPTANCE_OUTPUT=/out node /plugin/acceptance/operations.cjs
+OVERVIEW_ACCEPTANCE_OUTPUT=/out node /plugin/acceptance/operations-native.cjs
+OVERVIEW_GRAPH_MODE=baseline OVERVIEW_GRAPH_SOURCE=/baseline OVERVIEW_GRAPH_OUTPUT=/out/baseline \
+  node /plugin/acceptance/graph-readability.cjs
+OVERVIEW_GRAPH_MODE=candidate OVERVIEW_GRAPH_SOURCE=/plugin OVERVIEW_GRAPH_OUTPUT=/out/candidate \
+  node /plugin/acceptance/graph-readability.cjs
+```
+
+`operations.cjs` runs `cards.cjs` by default; `graph-readability.cjs` also needs a
+read-only `/baseline` mount when capturing the archived baseline. Add writable
+baseline/browser-cache mounts only for comparisons that select them.
 
 # Overview acceptance runners
 
@@ -28,42 +149,45 @@ children are host-labelled workspaces. Require zero member project hit targets,
 including for an empty three-host group. The focused header reports per-host
 coverage and unknown counts use `?` where zero cannot be confirmed. The picker
 toggles real member project IDs. Applying a changed filter returns to the
-filtered overview. Back restores explicit navigation history; Fleet and the project breadcrumb navigate directly to ancestors. Open chat
+filtered view. Back restores explicit navigation history and the previous focus or
+camera; Projects and the project breadcrumb navigate directly to ancestors. Open chat
 must target the original host even with duplicate local IDs.
 The manifest test asserts the literal
 `0.17.6 || 0.19.0 || 0.21.1 || 0.21.2 || 0.21.5 || 0.22.4 || 0.23.0` admission range for
-Overview 0.14.0; the host still performs
-the semver check, and packaged acceptance remains the evidence that an exact host payload is admitted. The 0.14.0 prepared candidate targets installed `0.22.4-workstation.1`; admission of `0.23.0` is retained from the signed compatibility baseline and is not a claim that 0.23.0 is installed. The older advertised stable cores
-remain accepted. Candidate-host acceptance must separately verify passive
-snapshot capabilities, projectless directory pages and absent null-ID icon
-requests, archive/upsert cursor ordering, rewind, reconnect, replay suppression
-and newer reactivation; manifest admission alone does not establish those APIs.
+Overview 0.15.0; the host still performs the semver check, and packaged acceptance
+remains the evidence that an exact host payload is admitted. The 0.15.0 candidate
+targets the retained exact `0.23.0-workstation.1` package
+(`af94cc174739cb2bf391bd2193e4beaf50d5374715439f2ecc9be0ddb449675c.deb`, SHA256
+`af94cc174739cb2bf391bd2193e4beaf50d5374715439f2ecc9be0ddb449675c`); its direct
+rollback predecessor is the installed 0.14.0 payload (release artifact
+`1d3613e78f670a059727eb55739c3f116b690370176a20fea54b05ec0e854d53`). Earlier
+0.22.4-workstation.1 packaged acceptance and 0.13.2 recovery material are historical.
+Candidate-host acceptance must separately verify passive snapshot capabilities,
+projectless directory pages and absent null-ID icon requests, archive/upsert cursor
+ordering, rewind, reconnect, replay suppression and newer reactivation; manifest
+admission alone does not establish those APIs or that the candidate package passed.
 
 - `renderer.cjs` bundles the actual foreground and perspective-background passes.
-  It checks cold loading, grouping, readable nodes, selection, stable depth
-  centres and safe growth; matching graph/cloud projection; activity-admitted
-  feeds and arrivals; rendered room/cloud structure in both themes; live
-  appearance changes; pause/static/off/reduced-motion/visibility; shader
-  isolation and disposal. Instrumentation stays in the fixture. Pixel evidence
-  accompanies geometry assertions: nonzero attributes alone are not visual
-  acceptance. An online empty room may show sparse decorative transit; these
-  streams have no cloud destination and never create observed activity.
-  Two-host fixtures verify duplicate local IDs, isolated disconnect cleanup,
-  retained selection and unchanged overlay geometry during heartbeat-only frames.
-  Project-filter checks distinguish the complete catalogue from the rendered
-  subset, verify one explicit refit, empty selection, retained eligible details,
-  hidden DOM/cloud removal and no event replay on reveal.
-  Confirmed removals retain surviving presentation and use fresh fitting when
-  visible packing changes. Native roster unloading remains distinct. Structured
-  communication routes survive Background Off and are consumed on Pause,
-  filtering, hiding and remounting instead of replaying later.
-  Geometry comparisons wait for an observed stable reference. The quiet-project
-  return check retains its monotonic and final-size assertions after enough
-  rendered animation time has elapsed; transform time is capped per frame.
-  These bounded readiness checks accommodate slow software-rendered frames.
-  They do not establish a 1.4-second wall-clock settling time or a frame within
-  150 milliseconds. Retain actual frame times and use the separate performance
-  runs to assess responsiveness.
+  It checks cold loading, grouping, readable nodes, selection, stable placement and
+  camera/projection alignment; activity-admitted feeds and arrivals; rendered
+  room/cloud structure in both themes; live appearance changes;
+  pause/static/off/reduced-motion/visibility; shader isolation and disposal.
+  Instrumentation stays in the fixture. Pixel evidence accompanies geometry
+  assertions: nonzero attributes alone are not visual acceptance. An online empty
+  room may show sparse decorative transit; these streams have no cloud destination
+  and never create observed activity. Two-host fixtures verify duplicate local IDs,
+  isolated disconnect cleanup, retained selection and unchanged overlay geometry
+  during heartbeat-only frames. Project-filter checks distinguish the complete
+  catalogue from the rendered subset, verify one readable explicit refit, empty
+  selection, retained eligible details, hidden DOM/cloud removal and no event replay
+  on reveal. Confirmed removals reconcile remaining packing without automatically
+  enlarging or refitting the camera and retain surviving presentation; native roster
+  unloading remains distinct. Structured communication routes survive Background
+  Off and are consumed on Pause, filtering, hiding and remounting instead of
+  replaying later. Geometry comparisons wait for an observed stable reference.
+  Bounded readiness checks accommodate slow software-rendered frames; they do not
+  establish a wall-clock settling or frame-time guarantee. Retain actual frame times
+  and use the separate performance runs to assess responsiveness.
 - `performance.cjs` connects to an explicitly supplied isolated hardware-browser
   CDP endpoint. It records frame intervals, browser main-thread/script work,
   resource counts and automated pointer-selection timing. It rejects software
@@ -128,14 +252,24 @@ and newer reactivation; manifest admission alone does not establish those APIs.
   `/fork/node_modules/hermes-compiler/hermesc/linux64-bin/hermesc`, and fails if
   that binary is missing or exits nonzero.
 - `packaged.cjs` exercises the selected plugin directory on an exact host
-  package, including screenshot-based room structure, theme and
-  pause checks, host-persisted appearance controls, additive streaming previews, actual element fullscreen,
-  preserved selection/expansion, project multi-selection and filtering, explicit exit and navigation cleanup. Fullscreen
-  tests use a real user click and inspect `document.fullscreenElement`; controller
-  mocks alone are not fullscreen acceptance.
+  package, including screenshot-based room structure, theme and pause checks,
+  host-persisted appearance controls, additive streaming previews, actual element
+  fullscreen, preserved selection/expansion, project multi-selection and filtering,
+  explicit exit and navigation cleanup. Fullscreen tests use a real user click and
+  inspect `document.fullscreenElement`; controller mocks alone are not fullscreen
+  acceptance. It verifies fresh Graph default with direct Graph/Cards selected
+  controls and no old view switch, plugin search trigger/content or Graph Status
+  control; readable Reset glyph/font/44px targets and explicit Fit all orientation without
+  adding history; Cards full-width project -> host-labelled workspaces -> agent
+  rows, Cards-only Status scope with unchanged totals, Inspector and
+  **Projects** return; and real host built-in search from Overview through host
+  Ctrl/Cmd+K and sidebar search when available, without a plugin wrapper. Inspection
+  and Graph/Cards switching preserve appearance bytes until explicit saves.
   Its `multi-host.cjs` helper starts a second isolated daemon from that same
   package, with no Overview installation, and checks borrowed remote reads,
-  host/project menus, correct-host chat navigation and offline retention.
+  host/project menus, correct-host chat navigation and offline retention; expected
+  grouping coverage is gated for `0.23.0-workstation.*` hosts as well as the
+  historical workstation.6 gate.
   The fixture adjusts directory pages and rosters in text WebSocket messages
   and forwards binary frames intact. Its delayed-roster restore check dispatches
   a synthetic visibility event. An actual tab-hide or minimise measurement needs
@@ -145,15 +279,17 @@ and newer reactivation; manifest admission alone does not establish those APIs.
   Structured provenance is sent through the real client/daemon path and must
   remain discoverable in recipient details after the transient pulse expires,
   without retaining the message body. A real dense-workspace archive must remove
-  its entities, preserve the canvas and a surviving selection, enlarge the
-  remaining graph, and match the established explicit-fit result. That comparison
-  waits for the fixture's delayed native roster before measuring either layout,
-  and retains the compared geometry. Workspace Undo restores the fixture through
-  the host API. Recovery failure labels are covered
-  with controlled observation/component fixtures; this runner does not introduce
-  another host archive-failure implementation or claim to retest its internals.
+  its entities and preserve the renderer canvas, readable camera zoom, surviving
+  identity and selection without automatically enlarging or refitting the graph;
+  Workspace Undo restores the fixture through the host API and keeps the same
+  readable zoom and selection. Recovery failure labels are covered with controlled
+  observation/component fixtures; this runner does not introduce another host
+  archive-failure implementation or claim to retest its internals.
   A legacy visibility document is seeded in the disposable home and must remain
-  untouched and ignored across install, graph use and predecessor restoration.
+  untouched and ignored across install, Graph/Cards use and predecessor restoration.
+  Rollback exercises the installed 0.14.0 predecessor (readable default with its
+  old view switch) and reselects the 0.15.0 candidate (fresh Graph default with
+  direct Graph/Cards controls), comparing settings and legacy-document bytes.
   The required long-response preview waits for the current timeline subscription
   acknowledgement and requires a visible, hit-testable bounded bubble. Earlier
   preview misses remain evidence; this readiness condition is not a product fix.
@@ -204,7 +340,7 @@ docker run --rm --init --user 1000:1000 --network none --shm-size 2g \
   node /plugin/acceptance/renderer.cjs
 ```
 
-With the same mounts, workdir `/plugin`, and writable `/tmp` cache environment variables (`npm_config_cache=/tmp/npm`, `XDG_CACHE_HOME=/tmp/cache`, `XDG_DATA_HOME=/tmp/data`), run `node node_modules/vitest/vitest.mjs run`, `npm run typecheck`, `OVERVIEW_ACCEPTANCE_OUTPUT=/out node /plugin/acceptance/operations.cjs`, and separately `OVERVIEW_ACCEPTANCE_OUTPUT=/out node /plugin/acceptance/operations-zoom.cjs`. For `operations-performance.cjs`, additionally mount the archived baseline checkout read-only at `/baseline` and a writable baseline output directory at `/baseline-output` (using `--cpus 2 --memory 4g` to bound software runs consistently).
+With the same mounts, workdir `/plugin`, and writable `/tmp` cache environment variables (`npm_config_cache=/tmp/npm`, `XDG_CACHE_HOME=/tmp/cache`, `XDG_DATA_HOME=/tmp/data`), run `node node_modules/vitest/vitest.mjs run`, `npm run typecheck`, and `OVERVIEW_ACCEPTANCE_OUTPUT=/out node /plugin/acceptance/operations.cjs` (which builds and runs `cards.cjs`). Run `OVERVIEW_ACCEPTANCE_OUTPUT=/out node /plugin/acceptance/operations-native.cjs`, `graph-screen.cjs`, `graph-interactions.cjs` and `graph-firefox.cjs` separately; use `graph-readability.cjs` with the archived `/baseline` and candidate `/plugin` roots for paired captures. `operations-zoom.cjs` remains a separate browser-zoom screen check. For `operations-performance.cjs`, additionally mount the archived baseline checkout read-only at `/baseline` and a writable baseline output directory at `/baseline-output` (using `--cpus 2 --memory 4g` to bound software runs consistently); build both bundles with `BUILD_ONLY=1 OVERVIEW_BENCHMARK_GRAPH=1`, then run sequentially with at least 30 selections. Record actual CPU quota, host load and throttling alongside timing.
 
 For changes to those components, select `native-preview.cjs`, `floating.cjs` or `native-interaction.cjs`. The native
 interaction runner needs neither the browser cache nor the font mount. Read
@@ -238,14 +374,18 @@ behavior. Set:
 For the supported workstation packages, use `required` for chat previews on
 every host. Set client approval to `not-present` on `0.17.6-workstation.2` and
 `required` on `0.19.0-workstation.1`, `0.21.1-workstation.N`, `0.21.2-workstation.N`,
-`0.21.5-workstation.N`, `0.22.4-workstation.N` and `0.23.0-workstation.N`. On the latter hosts the harness
-exercises the approval sheet for the exact plugin and serving host in its isolated
-browser. The 0.14.0 candidate targets the retained exact `0.22.4-workstation.1`
-package, with the installed 0.13.2 Overview payload as its rollback predecessor.
-The manifest also retains `0.23.0` admission through its stable core; testing or
-deploying that future host package is a separate operation. Bind each recorded
-pass to the exact prepared-payload content identity and package SHA, not just a
-version label or source-checkout result.
+`0.21.5-workstation.N`, `0.22.4-workstation.N` and `0.23.0-workstation.N`. On the
+latter hosts the harness exercises the approval sheet for the exact plugin and
+serving host in its isolated browser. The 0.15.0 candidate targets the retained
+exact `0.23.0-workstation.1` package (SHA256
+`af94cc174739cb2bf391bd2193e4beaf50d5374715439f2ecc9be0ddb449675c`), with the
+installed 0.14.0 Overview payload (release artifact
+`1d3613e78f670a059727eb55739c3f116b690370176a20fea54b05ec0e854d53`) as its direct
+rollback predecessor. Earlier `0.22.4-workstation.1` acceptance and the 0.13.2
+recovery payload are historical. The manifest also admits `0.23.0` through its
+stable core. Bind each recorded pass to the exact prepared-payload content identity
+and package SHA, not just a version label or source-checkout result; no final
+package acceptance is claimed until that exact run completes.
 
 Every run requires the expectation values. The harness hashes the package before
 starting the daemon and fails on mismatch, then reads the prepared directory's
@@ -254,7 +394,8 @@ daemon starts. Do not pass `OVERVIEW_TEST_ARTIFACT` or mount `/artifact`; those
 inputs are rejected with a migration message.
 
 Prepare the directory from the reviewed public checkout. Overview needs its locked
-production dependencies (`three`, `d3-hierarchy` and `@floating-ui/dom`):
+production dependencies (`three` and `@floating-ui/dom`; 0.15.0 removes
+`d3-hierarchy`):
 
 ```bash
 overview_plugin=$(mktemp -d /tmp/paseo-overview-plugin.XXXXXXXX)
@@ -530,7 +671,7 @@ the remaining responsiveness work is still open.
 
 ### Matched Firefox fixture comparison
 
-On 9 December 2026, signed UX source `72074b3` and routing source `a8927ec`
+Historical comparison (9 December 2026): signed UX source `72074b3` and routing source `a8927ec`
 were compared with the same fixed collapse policy and the historical 210/258-node
 fixture. Firefox 162.0 ran in Xvfb with two CPUs and 6 GiB, a 1196 × 996 viewport,
 DPR 1, motion paused and background off. Balanced-depth and depth-off runs each
@@ -623,10 +764,12 @@ rendering. `test/logical-projects.test.ts` covers canonical ownership, once-only
 counts, partial focus retention and topology-cache reuse. No fixture contacts the
 live daemon, loads a provider or changes real project membership.
 
-On workstation.6 the packaged runner seeds a duplicate local project ID in the
-second disposable host before it boots. The fixture clients link both projects,
-verify direct keyboard parentage and Back, unlink the local member, open chat on the remaining remote copy and remove the
-last link. Browser requests must never include a grouping write.
+The packaged multi-host helper seeds a duplicate local project ID in the second
+disposable host before boot on the current `0.23.0-workstation.*` gate (and retains
+the historical workstation.6 gate). The fixture clients link both projects, verify
+direct keyboard parentage and Back, unlink the local member, open chat on the
+remaining remote copy and remove the last link. Browser requests must never include
+a grouping write.
 
 The borrowed API has no definitive grouping-support flag. Missing descriptors
 remain unknown rather than being labelled unsupported or ungrouped. Exact-package

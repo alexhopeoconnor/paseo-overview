@@ -60,7 +60,7 @@ export function NativeNode({ node, summary, agent, theme, animated, delegated, s
             <Text numberOfLines={1} style={{ color: theme.foreground, fontSize: 14, fontWeight: "600" }}>{node.workspaceLabel.name}</Text>
             <Text numberOfLines={1} style={{ color: theme.muted, fontSize: 12 }}>{node.workspaceLabel.host}</Text>
           </> : group || workspace ? <Text numberOfLines={group ? 1 : 2} style={{ color: group ? theme.muted : theme.foreground, fontSize: group ? 12 : 14, lineHeight: 17, fontWeight: "600", textAlign: "center" }}>{node.label}{group ? " ›" : ""}</Text>
-            : <Text accessible={false} style={{ fontSize: subagent ? nodeAppearance.subagent.emojiSize : nodeAppearance.agent.emojiSize, lineHeight: node.body.height }}>{identity.emoji}</Text>}
+            : <Text accessible={false} style={{ fontSize: node.kind === "provider-subagent" ? nodeAppearance.subagent.emojiSize : nodeAppearance.agent.emojiSize, lineHeight: node.body.height }}>{identity.emoji}</Text>}
       </View>
       {agent ? <View pointerEvents="none" style={{ position: "absolute", left: local.left + node.body.width - 5, top: local.top - 2, width: 8, height: 8, borderRadius: 4, backgroundColor: colour, borderWidth: 1, borderColor: theme.background }} /> : null}
       {subagent ? <Text pointerEvents="none" style={{ position: "absolute", left: local.left - 4, top: local.top + node.body.height - 9, fontSize: 9, color: theme.muted }}>↳</Text> : null}

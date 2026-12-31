@@ -9,6 +9,7 @@ import { identityAccent, nodeAppearance, selectionColour } from "../appearance";
 import { placeNearby, type NearbyPlacement } from "../placement";
 import { collapseControlFont, graphMetrics } from "./metrics";
 import { collapseLabel, inactiveGroupSummary, inactiveStatusCounts } from "../collapse";
+import { readableTheme } from "../readable-theme";
 import { unassignedScopeId } from "../../shared/presentation";
 
 export function createCollapseTextMeasure(): (text: string) => number {
@@ -205,10 +206,12 @@ export class GraphOverlay {
     this.themeSignature = themeKey(theme);
     this.tooltipThemeKey = this.themeSignature;
     this.element = document.createElement("div");
-    css(this.element, { position: "absolute", inset: "0", pointerEvents: "none", overflow: "hidden", zIndex: "2", fontFamily: "inherit" });
+    // The camera owns all translation. Unlike hidden, clip cannot acquire a
+    // second scroll offset when the browser tabs to an offscreen node.
+    css(this.element, { position: "absolute", inset: "0", pointerEvents: "none", overflow: "clip", zIndex: "2", fontFamily: "inherit" });
     this.element.setAttribute("aria-label", "Project activity graphs");
     this.tooltip.setAttribute("role", "tooltip");
-    css(this.tooltip, { position: "absolute", padding: "7px 9px", borderRadius: "10px", border: `1px solid ${theme.border}`, fontSize: "12px", lineHeight: "1.5", whiteSpace: "pre-line", overflowWrap: "anywhere", overflow: "hidden", boxShadow: "0 8px 28px #00000018", display: "none", zIndex: "12", boxSizing: "border-box" });
+    css(this.tooltip, { position: "absolute", padding: "7px 9px", borderRadius: "10px", border: `1px solid ${theme.border}`, fontSize: "14px", lineHeight: "1.5", whiteSpace: "pre-line", overflowWrap: "anywhere", overflow: "hidden", boxShadow: "0 8px 28px #00000018", display: "none", zIndex: "12", boxSizing: "border-box" });
     this.element.appendChild(this.tooltip); parent.appendChild(this.element);
   }
 
@@ -249,6 +252,7 @@ export class GraphOverlay {
       let control = this.collapseControls.get(id);
       if (!control) {
         const button = document.createElement("button"); button.type = "button";
+        button.id = `overview-collapse-${group.id}`;
         css(button, { position: "absolute", display: "none", padding: "2px 8px", borderRadius: "8px", font: collapseControlFont, whiteSpace: "nowrap", pointerEvents: "auto", cursor: "pointer", zIndex: "3", boxSizing: "border-box", transformOrigin: "top left", opacity: "1" });
         button.dataset.overviewCollapse = id;
         button.addEventListener("click", event => { event.stopPropagation(); this.callbacks.collapse(id); });
@@ -270,12 +274,11 @@ export class GraphOverlay {
         control.button.setAttribute("aria-expanded", "true");
       }
     }
-    const labelledAgents = [...layout.nodes.values()].some(node =>
-      (node.kind === "agent" || node.kind === "provider-subagent") && !!node.labelBounds);
     for (const node of layout.nodes.values()) {
       let item = this.nodes.get(node.id);
       if (!item) {
         const button = document.createElement("button"); button.type = "button";
+        button.id = `overview-graph-${node.id}`;
         css(button, { position: "absolute", display: "grid", placeItems: "center", padding: "0", margin: "0", border: "0", background: "transparent", cursor: "pointer", pointerEvents: "auto", transformOrigin: "center", outlineOffset: "5px", outline: "none", opacity: "1", font: "inherit", touchAction: "manipulation" });
         const glyph = document.createElement("span");
         css(glyph, { position: "absolute", display: "grid", placeItems: "center", boxSizing: "border-box", pointerEvents: "none" });
@@ -301,6 +304,7 @@ export class GraphOverlay {
         button.addEventListener("pointerenter", () => this.hover(node.id));
         button.addEventListener("pointerleave", () => { if (document.activeElement !== button) this.hover(null); });
         button.addEventListener("focus", () => {
+          this.callbacks.reveal?.(node.id);
           // Keyboard focus remains visible even before the next scene frame.
           button.style.outline = focusOutline(this.theme);
           this.hover(node.id);
@@ -318,14 +322,14 @@ export class GraphOverlay {
       const completedGroup = node.kind === "completed-group";
       const members = completedGroup ? (node.memberIds ?? []).flatMap(id => { const member = agents.get(id); return member ? [member] : []; }) : [];
       const subordinate = node.role === "subagent";
-      const hitFloor = labelledAgents ? nodeAppearance.phoneHitTarget : nodeAppearance.desktopHitTarget;
+      const hitFloor = nodeAppearance.phoneHitTarget;
       const hitW = Math.max(hitFloor, w), hitH = Math.max(hitFloor, h);
       css(item.button, { width: `${hitW}px`, height: `${hitH}px`, borderRadius: node.kind === "workspace" || completedGroup ? "12px" : "10px" });
       const glyphWidth = subordinate ? nodeAppearance.subagent.backingSize : w, glyphHeight = subordinate ? nodeAppearance.subagent.backingSize : h;
       const glyphRadius = completedGroup ? "10px" : node.kind === "workspace" ? "11px" : node.kind === "project" ? "16px" : subordinate ? "6px" : "10px";
       css(item.glyph, { width: `${glyphWidth}px`, height: `${glyphHeight}px`, borderRadius: glyphRadius, fontSize: node.kind === "project" ? "20px" : "9px", fontWeight: "650", transform: subordinate ? "rotate(45deg)" : "none" });
       css(item.ring, { width: `${glyphWidth}px`, height: `${glyphHeight}px`, borderRadius: glyphRadius, transform: subordinate ? "rotate(45deg)" : "none" });
-      css(item.avatar, { fontSize: `${subordinate ? nodeAppearance.subagent.emojiSize : nodeAppearance.agent.emojiSize}px`, width: `${w}px`, height: `${h}px` });
+      css(item.avatar, { fontSize: `${node.kind === "provider-subagent" ? nodeAppearance.subagent.emojiSize : nodeAppearance.agent.emojiSize}px`, width: `${w}px`, height: `${h}px` });
       text(item.avatar, agent ? agentIdentity(agent.id).emoji : "");
       dataset(item.button, { overviewRole: node.role ?? "", overviewAvatar: item.avatar.textContent ?? "" });
       dataset(item.button, { overviewKind: node.logicalGroup ? "logical-project" : node.kind, overviewId: node.id, overviewProject: node.projectId, overviewWorkspace: node.workspaceId ?? "", overviewStatus: agent?.state ?? (completedGroup && members.length && members.every(member => member.state === "finished") ? "finished" : ""), overviewAttention: agent?.attentionReason ?? "" });
@@ -446,7 +450,8 @@ export class GraphOverlay {
     else if (event.key === "ArrowDown") next = [...this.nodes.values()].find(item => item.node.parentId === id);
     else if (event.key === "Home") next = this.nodes.get(node.projectId);
     else {
-      const siblings = [...this.nodes.values()].filter(item => item.node.parentId === node.parentId && item.node.projectId === node.projectId);
+      const siblings = [...this.nodes.values()].filter(item => item.node.parentId === node.parentId &&
+        (node.kind === "project" ? item.node.kind === "project" : item.node.projectId === node.projectId));
       const index = siblings.findIndex(item => item.node.id === id);
       next = siblings[(index + (event.key === "ArrowRight" ? 1 : siblings.length - 1)) % siblings.length];
     }
@@ -459,6 +464,7 @@ export class GraphOverlay {
 
   updateTheme(theme: OverviewTheme): void {
     this.theme = theme;
+    const textTheme = readableTheme(theme);
     const signature = themeKey(theme);
     const changed = signature !== this.themeSignature;
     this.themeSignature = signature;
@@ -474,7 +480,7 @@ export class GraphOverlay {
       css(item.glyph, { background: theme.surface, color: theme.foreground,
         border: `1px ${completedGroup ? "dashed" : "solid"} ${structural || completedGroup ? theme.border : identityColour}`,
         boxShadow: structural ? "0 2px 8px #0000000b, inset 0 1px 0 #ffffff12" : completedGroup ? "2px 2px 0 #00000008" : `0 2px 5px #00000010, inset 0 0 0 2px ${identityColour}16` });
-      item.label.style.color = completedGroup ? theme.muted : theme.foreground;
+      item.label.style.color = completedGroup ? textTheme.muted : textTheme.foreground;
       item.badge.style.color = theme.background;
       item.badge.style.background = theme[item.badgeTone];
       item.activity.style.background = theme.accent;
@@ -712,6 +718,7 @@ export class GraphOverlay {
       let item = this.bubbles.get(bubble.nodeId);
       if (!item) {
         const button = document.createElement("button"); button.type = "button";
+        button.id = `overview-bubble-${bubble.nodeId}`;
         css(button, { position: "absolute", display: "none", padding: "6px 8px", overflow: "hidden", border: `1px solid ${this.theme.border}`, borderRadius: "10px", background: this.theme.surface, color: this.theme.foreground, font: "inherit", fontSize: "13px", lineHeight: "1.35", textAlign: "left", boxShadow: "0 3px 12px #00000014", zIndex: "10", pointerEvents: "auto", cursor: "pointer", boxSizing: "border-box" });
         button.dataset.overviewBubble = bubble.nodeId;
         const title = document.createElement("span"), text = document.createElement("span");

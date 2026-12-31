@@ -123,10 +123,10 @@ export function AppearanceSettings() {
         hint="Applies while the plugin background is Animated." />
       <SettingsSelect testID="overview-appearance-depth" label="Depth" value={settings.values.depth} options={depthOptions}
         onValueChange={depth => commit({ depth })} disabled={blocked}
-        hint="Controls how strongly raised projects separate from the graph surface." />
+        hint="Controls the depth contrast between the focused project and its surroundings. Graph spacing stays fixed." />
       <SettingsSelect testID="overview-appearance-response" label="Response" value={settings.values.response} options={responseOptions}
         onValueChange={response => commit({ response })} disabled={blocked}
-        hint="Controls how quickly projects rise or recede with activity." />
+        hint="Controls how quickly focus depth changes. Activity never stretches the graph." />
       <SettingsAction testID="overview-appearance-reset" label="Restore defaults" actionLabel="Reset" onPress={reset} disabled={blocked}
         hint="Replaces the saved document with Follow Paseo, Animated, Balanced depth and response, Normal speed." />
       {failure ? <SettingsAction testID="overview-appearance-save-error" label="Changes were not saved" actionLabel="Reload" onPress={reload}

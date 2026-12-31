@@ -152,6 +152,18 @@ export function selectOperations(projection: OperationsProjection, selectedId: s
   };
 }
 
+/** Matching catalogue totals stay filter-independent so Cards can show matches alongside known totals. */
+export function operationFilterCount(counts: OperationCounts, filter: TaskFilter): number {
+  switch (filter) {
+    case "all": return counts.nodes;
+    case "errors": return counts.errors;
+    case "needs-input": return counts.needsInput;
+    case "working": return counts.working;
+    case "waiting": return counts.waiting;
+    case "unread": return counts.unread;
+  }
+}
+
 /** Status-filter precedence mirrors the plan: errors win, then permission, then runtime state. */
 export function matchesTaskFilter(node: OverviewNode, filter: TaskFilter): boolean {
   switch (filter) {

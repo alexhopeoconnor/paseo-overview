@@ -123,7 +123,6 @@ vi.mock("../client/scene/communications", () => ({
 }));
 
 import { addEdges, fixtureHost } from "../acceptance/fixture";
-import { createFocusView } from "../client/focus-view";
 import { StableLayout } from "../client/layout";
 import { projectView } from "../client/project-filter";
 import { initialPresentation } from "../client/presentation";
@@ -338,6 +337,7 @@ function installDomEnv() {
   const winListeners = new Map<string, Set<(...args: any[]) => void>>();
   let rafId = 0;
   const rafQueue = new Map<number, (time: number) => void>();
+  const resizeCallbacks = new Set<() => void>();
   const win = {
     devicePixelRatio: 1,
     matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
@@ -356,7 +356,11 @@ function installDomEnv() {
   globals.document = doc;
   globals.window = win;
   globals.getComputedStyle = () => ({ position: "relative" });
-  globals.ResizeObserver = class { observe() {} disconnect() {} };
+  globals.ResizeObserver = class {
+    constructor(private readonly changed: () => void) {}
+    observe() { resizeCallbacks.add(this.changed); }
+    disconnect() { resizeCallbacks.delete(this.changed); }
+  };
   globals.requestAnimationFrame = (cb: (time: number) => void) => { const id = ++rafId; rafQueue.set(id, cb); return id; };
   globals.cancelAnimationFrame = (id: number) => { rafQueue.delete(id); };
   const flushFrame = (time = 16) => {
@@ -365,10 +369,10 @@ function installDomEnv() {
     for (const cb of callbacks) cb(time);
   };
   const restore = () => { Object.assign(globals, saved); };
-  return { doc, winListeners, flushFrame, restore };
+  return { doc, winListeners, flushFrame, restore, resize: () => { for (const changed of resizeCallbacks) changed(); } };
 }
 
-describe("scoped relationship layout, readability, panning and keyboard dismiss", () => {
+describe("main graph readability, stable camera and keyboard dismiss", () => {
   let env: ReturnType<typeof installDomEnv>;
   beforeEach(() => {
     threeMocks.rendererSizes.length = 0;
@@ -376,107 +380,75 @@ describe("scoped relationship layout, readability, panning and keyboard dismiss"
   });
   afterEach(() => { env.restore(); });
 
-  it("reserves readable 14px agent labels only when requested and handles up to 60 agents", () => {
-    const catalog = twoWorkspaceModel(55);
-    const focus = createFocusView(catalog, { kind: "workspace", id: `${fixtureHost.id}:workspace:w0` })!;
-    expect(focus.limited).toBe(false);
-    expect(focus.scene.workspaces.map(w => w.id)).toEqual([`${fixtureHost.id}:workspace:w0`]);
-    expect(focus.scene.nodes.some(n => n.id === `${fixtureHost.id}:agent:w1-0`)).toBe(false);
-
-    const engine = new StableLayout();
-    const spatial = engine.update(catalog, 1200, 900);
-    expect(spatial.nodes.get(`${fixtureHost.id}:agent:w0-0`)?.labelBounds).toBeUndefined();
-
-    const scoped = engine.update(focus.scene, 480, 360, { kind: "workspace", id: `${fixtureHost.id}:workspace:w0` }, { agentLabels: true });
-    expect(scoped.nodes.has(`${fixtureHost.id}:agent:w1-0`)).toBe(false);
-    const agentNode = scoped.nodes.get(`${fixtureHost.id}:agent:w0-0`)!;
-    expect(agentNode.labelBounds).toBeDefined();
-    expect(agentNode.labelBounds!.width).toBeGreaterThanOrEqual(140);
-    expect(agentNode.labelBounds!.height).toBeGreaterThanOrEqual(36);
-
+  it.each([false, true])("frames staged loading without overriding user navigation (%s)", userNavigated => {
+    const catalog = twoWorkspaceModel(72);
+    const empty = { ...catalog, projects: [], workspaces: [], nodes: [], edges: [], events: [] };
     const parent = new DomElement("div", env.doc);
-    const overlay = new GraphOverlay(parent as unknown as HTMLElement, theme, {
-      activate() {}, hover() {}, hold() {}, collapse() {},
-    });
-    overlay.sync(scoped, focus.scene);
-    const button = parent.children[0]!.children.find(child => child.dataset.overviewId === agentNode.id)!;
-    const labelSpan = button.children[4]!;
-    expect(labelSpan.style.fontSize).toBe("14px");
-    expect(labelSpan.style.display).toBe("-webkit-box");
-    expect(parseFloat(button.style.width)).toBeGreaterThanOrEqual(44);
-    expect(parseFloat(button.style.height)).toBeGreaterThanOrEqual(44);
-    overlay.dispose();
+    const mounted = createOverviewRenderer(parent, { input: { catalog: empty, view: projectView(empty, null), refit: false },
+      theme, motion: false, onSelect() {}, onFocus() {}, onOpenAgent() {} });
+    env.flushFrame(16);
+    let manuallyChosen: { x: number; y: number; zoom: number } | undefined;
+    for (const stage of [ { ...catalog, workspaces: [], nodes: [], edges: [] }, { ...catalog, nodes: [], edges: [] }, catalog ]) {
+      if (stage.nodes.length && userNavigated) { mounted.navigate!("zoom-out"); manuallyChosen = mounted.getCamera!(); }
+      mounted.update({ catalog: stage, view: projectView(stage, null), refit: false }); env.flushFrame(32);
+    }
+    if (manuallyChosen) expect(mounted.getCamera!()).toEqual(manuallyChosen);
+    else {
+      const root = parent.children[1]!.children.find(button => button.dataset.overviewKind === 'project')!;
+      expect(parseFloat(root.style.left)).toBeGreaterThanOrEqual(0);
+      expect(parseFloat(root.style.left)).toBeLessThan(parent.clientWidth);
+      expect(parseFloat(root.style.top)).toBeGreaterThanOrEqual(0);
+      expect(parseFloat(root.style.top)).toBeLessThan(parent.clientHeight);
+      expect(mounted.getCamera!().zoom).toBeGreaterThanOrEqual(1);
+    }
+    mounted.dispose();
   });
 
-  it("renders cropped relationship scenes at >=1x readable scale with bounded pan, Ctrl+wheel passthrough, and preserved catalog selection", () => {
-    const catalog = twoWorkspaceModel(55);
-    const view = projectView(catalog, null);
-    const w0Id = `${fixtureHost.id}:workspace:w0`;
-    const w1AgentId = `${fixtureHost.id}:agent:w1-0`;
-    const focus = createFocusView(view.model, { kind: "workspace", id: w0Id })!;
-    const parent = new DomElement("div", env.doc);
-    const onSelect = vi.fn();
-    const onFocus = vi.fn();
-    const onBack = vi.fn();
-
-    const mounted = createOverviewRenderer(parent, {
-      input: { catalog, view, refit: false, scene: focus.scene },
-      theme,
-      appearance: { ...DEFAULT_APPEARANCE, background: "off", depth: "off" },
-      presentation: { ...initialPresentation(), scope: { kind: "workspace", id: w0Id }, selectedId: w1AgentId },
-      onSelect, onFocus, onBack, onOpenAgent() {},
-    });
+  it("keeps the ordinary graph geometry fixed during activity and restores its camera through focus", () => {
+    const catalog = twoWorkspaceModel(72), parent = new DomElement("div", env.doc);
+    const input = { catalog, view: projectView(catalog, null), refit: true };
+    const mounted = createOverviewRenderer(parent, { input, theme, motion: false,
+      onSelect() {}, onFocus() {}, onOpenAgent() {} });
     env.flushFrame(16);
-
-    // WebGL surface stays bounded to the actual 480x360 viewport, never giant allocation.
-    expect(threeMocks.rendererSizes.at(-1)).toEqual([480, 360, false]);
-
-    const overlayDiv = parent.children[1]!;
-    const renderedButtons = overlayDiv.children.filter(child => child.tag === "button" && child.dataset.overviewId);
-    expect(renderedButtons.some(btn => btn.dataset.overviewId === w1AgentId)).toBe(false);
-    // Catalog/project-filter selection outside the cropped scene is preserved.
-    expect(onSelect).not.toHaveBeenCalledWith(null);
-
-    // Scale stays >= 1 so 14px agent labels never shrink to microscopic size.
-    const primaryButton = renderedButtons.find(btn => btn.dataset.overviewId === `${fixtureHost.id}:agent:w0-0`)!;
-    const scaleMatch = /scale\(([^)]+)\)/.exec(primaryButton.style.transform ?? "");
-    expect(Number(scaleMatch?.[1])).toBeGreaterThanOrEqual(1);
-    const initialLeft = primaryButton.style.left;
-    const initialTop = primaryButton.style.top;
-
-    // Ctrl+wheel (browser zoom / trackpad pinch) must not be intercepted.
-    const ctrlWheel = parent.emit("wheel", { deltaX: 0, deltaY: -120, ctrlKey: true, metaKey: false });
-    expect(ctrlWheel.defaultPrevented).toBe(false);
-
-    // Plain wheel scrolls/pans the overflowed diagram within the bounded viewport.
-    const plainWheel = parent.emit("wheel", { deltaX: 120, deltaY: 160, ctrlKey: false, metaKey: false });
-    expect(plainWheel.defaultPrevented).toBe(true);
+    const buttons = () => parent.children[1]!.children.filter(child => child.dataset.overviewId);
+    expect(buttons().filter(button => button.dataset.overviewKind === "agent")).toHaveLength(73);
+    expect(mounted.getCamera!().zoom).toBe(1);
+    const geometry = () => buttons().map(button => [button.dataset.overviewId, button.style.left, button.style.top, button.style.transform]);
+    const before = geometry(), camera = mounted.getCamera!();
+    const updated = { ...catalog, revision: 2, nodes: catalog.nodes.map(node => ({ ...node, state: "working" as const })),
+      events: [{ id: "fixed-geometry", hostId: fixtureHost.id, nodeId: catalog.nodes[1]!.id, kind: "tool" as const, text: "Progress", timestamp: Date.now() }] };
+    mounted.update({ catalog: updated, view: projectView(updated, null), refit: false });
     env.flushFrame(32);
-    expect(primaryButton.style.left).not.toBe(initialLeft);
-    expect(primaryButton.style.top).not.toBe(initialTop);
-
-    // Partial coverage retains workspace focus; exiting scene mode consumes off-scene events without replay.
-    const offSceneEventCatalog = {
-      ...catalog,
-      revision: 2,
-      hosts: catalog.hosts.map(host => ({ ...host, readiness: { projects: true, workspaces: false, agents: false }, freshness: "refreshing" as const })),
-      events: [{ id: "off-scene-ev", hostId: fixtureHost.id, nodeId: w1AgentId, kind: "tool" as const, text: "Sibling finished", timestamp: Date.now() }],
-    };
-    const partialView = projectView(offSceneEventCatalog, null);
-    const partialFocus = createFocusView(partialView.model, { kind: "workspace", id: w0Id })!;
-    mounted.update({ catalog: offSceneEventCatalog, view: partialView, refit: false, scene: partialFocus.scene });
-    env.flushFrame(48);
-    expect(onFocus).not.toHaveBeenCalledWith(null);
-
-    mounted.update({ catalog: offSceneEventCatalog, view: partialView, refit: false });
-    env.flushFrame(64);
-    const bubbles = parent.children[1]!.children.filter(child => child.dataset.overviewBubble === w1AgentId);
-    expect(bubbles).toHaveLength(0);
-
+    expect(geometry()).toEqual(before);
+    expect(mounted.getCamera!()).toEqual(camera);
+    mounted.navigate!("zoom-in"); env.flushFrame(48);
+    const zoomed = mounted.getCamera!();
+    expect(zoomed.zoom).toBe(1.25);
+    mounted.setFocus({ kind: "project", id: catalog.projects[0]!.id }); env.flushFrame(64);
+    const projectCamera = mounted.getCamera!();
+    mounted.setFocus({ kind: "workspace", id: catalog.workspaces[0]!.id }); env.flushFrame(80);
+    mounted.setFocus({ kind: "project", id: catalog.projects[0]!.id }); env.flushFrame(96);
+    expect(mounted.getCamera!()).toEqual(projectCamera);
+    mounted.setFocus(null); env.flushFrame(112);
+    expect(mounted.getCamera!()).toEqual(zoomed);
+    mounted.navigate!("fit-all"); env.flushFrame(128);
+    expect(mounted.getCamera!().zoom).toBeLessThan(1);
+    mounted.navigate!("reset"); env.flushFrame(144);
+    expect(mounted.getCamera!().zoom).toBe(1);
+    const beforeResize = mounted.getCamera!();
+    parent.clientWidth = 390; parent.clientHeight = 320;
+    env.resize(); env.flushFrame(152);
+    expect(mounted.getCamera!()).toEqual({ ...beforeResize, x: beforeResize.x - 45, y: beforeResize.y - 20 });
+    mounted.setFocus({ kind: "project", id: catalog.projects[0]!.id }); env.flushFrame(156);
+    expect(mounted.getCamera!()).toEqual({ ...projectCamera, x: projectCamera.x - 45, y: projectCamera.y - 20 });
+    const far = buttons().find(button => button.dataset.overviewId === catalog.nodes[71]!.id)!;
+    far.focus(); env.flushFrame(160);
+    expect(env.doc.activeElement).toBe(far);
+    expect(parseFloat(far.style.top)).toBeGreaterThan(0);
+    expect(parseFloat(far.style.top)).toBeLessThan(parent.clientHeight);
     mounted.dispose();
-    expect(parent.listeners.get("wheel")?.size ?? 0).toBe(0);
-    expect(parent.listeners.get("keydown")?.size ?? 0).toBe(0);
-    expect(env.winListeners.get("pointermove")?.size ?? 0).toBe(0);
+    expect(parent.children).toHaveLength(0);
+    expect(env.winListeners.get("pointermove")?.size).toBe(0);
   });
 
   it("delegates Escape to onBack after clearing selection, and never traps focus on canvas in standalone mode", () => {
@@ -484,14 +456,13 @@ describe("scoped relationship layout, readability, panning and keyboard dismiss"
     const view = projectView(catalog, null);
     const w0Id = `${fixtureHost.id}:workspace:w0`;
     const agentId = `${fixtureHost.id}:agent:w0-0`;
-    const focus = createFocusView(view.model, { kind: "workspace", id: w0Id })!;
 
     // 1. Screen-owned onBack path.
     const parent1 = new DomElement("div", env.doc);
     const onSelect1 = vi.fn();
     const onBack1 = vi.fn();
     const r1 = createOverviewRenderer(parent1, {
-      input: { catalog, view, refit: false, scene: focus.scene },
+      input: { catalog, view, refit: false },
       theme,
       presentation: { ...initialPresentation(), scope: { kind: "workspace", id: w0Id }, selectedId: agentId },
       onSelect: onSelect1, onFocus() {}, onBack: onBack1, onOpenAgent() {},
@@ -535,13 +506,12 @@ describe("scoped relationship layout, readability, panning and keyboard dismiss"
 
   it("refreshes a focused overlay node outline when the theme changes", () => {
     const catalog = twoWorkspaceModel(2);
-    const focus = createFocusView(catalog, { kind: "workspace", id: `${fixtureHost.id}:workspace:w0` })!;
-    const scoped = new StableLayout().update(focus.scene, 480, 360, { kind: "workspace", id: `${fixtureHost.id}:workspace:w0` }, { agentLabels: true });
+    const scoped = new StableLayout().update(catalog, 480, 360, { kind: "workspace", id: `${fixtureHost.id}:workspace:w0` }, { readable: true });
     const parent = new DomElement("div", env.doc);
     const overlay = new GraphOverlay(parent as unknown as HTMLElement, theme, {
       activate() {}, hover() {}, hold() {}, collapse() {},
     });
-    overlay.sync(scoped, focus.scene);
+    overlay.sync(scoped, catalog);
     const button = parent.children[0]!.children.find(child => child.dataset.overviewId === `${fixtureHost.id}:agent:w0-0`)!;
     button.focus();
     expect(button.style.outline).toBe(`2px solid ${theme.accent}`);
@@ -586,15 +556,13 @@ describe("scoped relationship layout, readability, panning and keyboard dismiss"
     expect(priorScroller.scrollTop).toBe(0);
   });
 
-  it("keeps Ctrl/Cmd+K out of editable and modal targets while preserving Escape precedence", () => {
+  it("leaves host Ctrl/Cmd+K shortcuts untouched in all targets while preserving Escape precedence", () => {
     const root = new DomElement("div", env.doc);
-    const find = vi.fn(), escape = vi.fn();
-    const cleanup = mountNavigation(root as unknown as HTMLElement, { find, escape });
+    const escape = vi.fn();
+    const cleanup = mountNavigation(root as unknown as HTMLElement, { escape });
 
     const rootKey = root.emit("keydown", { key: "k", ctrlKey: true, metaKey: false });
-    expect(rootKey.defaultPrevented).toBe(true);
-    expect(find).toHaveBeenCalledOnce();
-    find.mockClear();
+    expect(rootKey.defaultPrevented).toBe(false);
 
     const input = new DomElement("input", env.doc);
     root.appendChild(input);
@@ -602,7 +570,6 @@ describe("scoped relationship layout, readability, panning and keyboard dismiss"
     expect(editableCtrlK.defaultPrevented).toBe(false);
     const editableMetaK = input.emit("keydown", { key: "K", metaKey: true });
     expect(editableMetaK.defaultPrevented).toBe(false);
-    expect(find).not.toHaveBeenCalled();
 
     const editableEscape = input.emit("keydown", { key: "Escape" });
     expect(editableEscape.defaultPrevented).toBe(true);
@@ -615,7 +582,6 @@ describe("scoped relationship layout, readability, panning and keyboard dismiss"
     dialog.appendChild(dialogButton); root.appendChild(dialog);
     const dialogK = dialogButton.emit("keydown", { key: "k", ctrlKey: true });
     expect(dialogK.defaultPrevented).toBe(false);
-    expect(find).not.toHaveBeenCalled();
 
     const prevented = root.emit("keydown", { key: "Escape", defaultPrevented: true });
     expect(prevented.defaultPrevented).toBe(true);
@@ -629,6 +595,5 @@ describe("scoped relationship layout, readability, panning and keyboard dismiss"
 
     cleanup();
     root.emit("keydown", { key: "k", ctrlKey: true });
-    expect(find).not.toHaveBeenCalled();
   });
 });

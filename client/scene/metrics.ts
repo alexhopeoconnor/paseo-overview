@@ -21,12 +21,12 @@ export const graphMetrics = {
 
 export interface NodeFootprint { body: Rect; bounds: Rect; labelBounds?: Rect }
 
-export const collapseControlFont = "600 11px system-ui, sans-serif";
+export const collapseControlFont = "600 12px system-ui, sans-serif";
 export interface CollapseControlMetrics { width: number; height: number }
 
 /** Browser layout supplies actual text measurement; headless geometry uses a conservative fallback. */
 export function collapseControlMetrics(count: number, measureText: (text: string) => number = text => text.length * 7): CollapseControlMetrics {
-  return { width: Math.ceil(measureText(collapseLabel(count))) + 18, height: 28 };
+  return { width: Math.ceil(measureText(collapseLabel(count))) + 18, height: 44 };
 }
 
 export function nodeFootprint(kind: LayoutNodeKind, role?: AgentRole): NodeFootprint {
@@ -40,7 +40,7 @@ export function nodeFootprint(kind: LayoutNodeKind, role?: AgentRole): NodeFootp
     return { body, bounds: { x: -78, y: -27, width: 156, height: 54 } };
   }
   if (kind === "completed-group") {
-    return { body: { x: -64, y: -17, width: 128, height: 34 }, bounds: { x: -68, y: -21, width: 136, height: 42 } };
+    return { body: { x: -64, y: -17, width: 128, height: 34 }, bounds: { x: -68, y: -24, width: 136, height: 48 } };
   }
   const subordinate = role ? role === "subagent" : kind === "provider-subagent";
   // The rotated backing has a larger outer footprint than its upright emoji.

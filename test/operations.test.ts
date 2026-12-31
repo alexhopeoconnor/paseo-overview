@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildOperations, matchesTaskFilter, selectOperations } from "../client/operations";
+import { buildOperations, matchesTaskFilter, operationFilterCount, selectOperations } from "../client/operations";
 import { logicalProjectId } from "../client/logical-projects";
 import { unassignedScopeId } from "../shared/presentation";
 import type {
@@ -228,6 +228,16 @@ describe("operations projection", () => {
     expect(waiting.rows.map(row => row.id)).toEqual(["h1:agent:passive"]);
     expect(unread.rows.map(row => row.id)).toEqual(["h1:agent:unread"]);
     expect(errors.filteredCount).toBe(2);
+
+    const groupId = logicalProjectId("group-1");
+    const matchingProjects = errors.projects.filter(project => operationFilterCount(project.counts, errors.filter) > 0);
+    expect(matchingProjects.map(project => project.id)).toEqual([groupId]);
+    expect(matchingProjects[0]).toMatchObject({ workspaceCount: 2, counts: { nodes: 9, errors: 2 } });
+    const matchingWorkspaces = errors.workspaces.filter(workspace =>
+      matchingProjects[0]!.workspaceIds.includes(workspace.id) && operationFilterCount(workspace.counts, errors.filter) > 0);
+    expect(matchingWorkspaces.map(workspace => workspace.id)).toEqual(["h2:workspace:a"]);
+    expect(operationFilterCount(matchingProjects[0]!.counts, "all")).toBe(9);
+    expect(operationFilterCount(matchingProjects[0]!.counts, "needs-input")).toBe(1);
 
     for (const projection of [errors, needsInput, working, waiting, unread]) {
       expect(projection.projects).toEqual(all.projects);

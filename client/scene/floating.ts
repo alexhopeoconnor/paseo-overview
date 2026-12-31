@@ -19,7 +19,7 @@ const INSET = 12;
 export function createFloatingCardPositioner(
   parentValue: unknown,
   cardValue: unknown,
-  options?: { onDismiss?: () => void },
+  options?: { onDismiss?: () => void; onReady?: () => void },
 ): FloatingCardPositioner {
   const parent = parentValue as HTMLElement, card = cardValue as HTMLElement;
   const layer = card.closest<HTMLElement>('[data-testid="overview-details-layer"]');
@@ -37,7 +37,7 @@ export function createFloatingCardPositioner(
   layer.appendChild(probe);
   card.setAttribute("role", "dialog");
   card.setAttribute("aria-label", "Agent details");
-  let anchor: Rect | null = null, disposed = false, generation = 0;
+  let anchor: Rect | null = null, disposed = false, generation = 0, presented = false;
   let preferred: Placement = "right";
   const graphBounds = () => {
     const bounds = parent.getBoundingClientRect();
@@ -139,6 +139,7 @@ export function createFloatingCardPositioner(
       // The flex track paints a bounded card before the async score resolves;
       // the first available frame is never the previously stale absolute box.
       card.style.visibility = "visible";
+      if (!presented) { presented = true; options?.onReady?.(); }
       position();
     },
     dispose() {

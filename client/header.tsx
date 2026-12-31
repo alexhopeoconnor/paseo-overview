@@ -6,7 +6,7 @@ import { Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } fr
 import type { OverviewHostState, OverviewHostSummary, OverviewModel } from "../shared/model";
 import {
   canonicalProjectFilter, sameProjectFilter, unassignedScopeId,
-  type OverviewPresentation, type OverviewScope, type ViewMode,
+  type OverviewPresentation, type OverviewScope, type ViewMode, type TaskFilter,
 } from "../shared/presentation";
 import type { ProjectView } from "../shared/project-view";
 import type { OverviewTheme } from "../shared/renderer";
@@ -32,8 +32,8 @@ export interface OverviewHeaderProps {
   onBack(): void;
   onMotion(): void;
   onMode?(mode: ViewMode): void;
-  onFind?(): void;
-  onFleet?(): void;
+  onProjects?(): void;
+  onTaskFilter?(filter: TaskFilter): void;
   fullscreen?: { active: boolean; toggle(): void };
   /** Optional so existing fixture consumers keep their header without quick appearance. */
   appearance?: OverviewAppearance;
@@ -57,7 +57,12 @@ const backgroundOptions: readonly { label: string; value: OverviewAppearance["ba
   { label: "Off", value: "off" },
 ];
 
-type OpenMenu = "host" | "filter" | "appearance" | null;
+const statusOptions: readonly { value: TaskFilter; label: string }[] = [
+  { value: "all", label: "All" }, { value: "errors", label: "Errors" },
+  { value: "needs-input", label: "Needs input" }, { value: "working", label: "Working" },
+  { value: "unread", label: "Unread" }, { value: "waiting", label: "Waiting" },
+];
+type OpenMenu = "host" | "filter" | "appearance" | "status" | null;
 type WebNode = {
   focus?(): void;
   contains?(node: unknown): boolean;
@@ -107,14 +112,14 @@ const ToolbarButton = forwardRef<View, ToolbarButtonProps>(function ToolbarButto
   const [hover, setHover] = useState(false), [focused, setFocused] = useState(false), [pressed, setPressed] = useState(false);
   const emphasis = theme.selection ?? "#6264dc";
   return <Pressable ref={ref} nativeID={testID} testID={testID} tabIndex={0} accessibilityRole="button" accessibilityLabel={label}
-    accessibilityState={{ disabled, selected: active }} disabled={disabled} onPress={onPress}
+    accessibilityState={{ disabled, selected: active }} aria-pressed={active} disabled={disabled} onPress={onPress}
     onPressIn={() => setPressed(true)} onPressOut={() => setPressed(false)}
     onHoverIn={() => setHover(true)} onHoverOut={() => setHover(false)}
     onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
     style={[styles.toolbarControl, {
       minHeight: 44, minWidth: 44, maxWidth,
-      backgroundColor: pressed ? theme.background : hover ? theme.surface : "transparent",
-      borderColor: focused ? emphasis : active ? theme.border : "transparent",
+      backgroundColor: pressed ? theme.background : hover || active ? theme.surface : "transparent",
+      borderColor: focused || active ? emphasis : "transparent",
       opacity: disabled ? 0.5 : 1,
     }, pressed ? styles.controlPressed : null]}>
     <Icon name={icon} size={compact ? 19 : 16} color={theme.foreground} />
@@ -142,7 +147,7 @@ function MenuChoice({ theme, compact, testID, label, detail, selected, checked, 
       backgroundColor: pressed || hover ? theme.background : "transparent",
     }]}>
     <View style={styles.menuChoiceText}>
-      <Text numberOfLines={1} ellipsizeMode="tail" style={{ color: theme.foreground, fontSize: 13 }}>{label}</Text>
+      <Text numberOfLines={1} ellipsizeMode="tail" style={{ color: theme.foreground, fontSize: 14 }}>{label}</Text>
       {detail ? <Text numberOfLines={1} ellipsizeMode="tail" style={{ color: theme.muted, fontSize: 12 }}>{detail}</Text> : null}
     </View>
     {selected || checked ? <Icon name={checked === "mixed" ? "Minus" : "Check"} size={16} color={emphasis} /> : null}
@@ -151,7 +156,7 @@ function MenuChoice({ theme, compact, testID, label, detail, selected, checked, 
 
 export function OverviewHeader({
   model, view: suppliedView, presentation, hostChoices, theme, compact, onHostFilter, onProjectFilter, onProject, onBack, onMotion, fullscreen,
-  onMode, onFind, onFleet,
+  onMode, onProjects, onTaskFilter,
   appearance, appearanceDisabled, appearanceError, onAppearanceTheme, onAppearanceBackground, onOpenAppearanceSettings, onReloadAppearance,
 }: OverviewHeaderProps) {
   const [openMenu, setOpenMenu] = useState<OpenMenu>(null);
@@ -160,6 +165,7 @@ export function OverviewHeader({
   const [filterSearch, setFilterSearch] = useState("");
   const hostTrigger = useRef<View | null>(null);
   const filterTrigger = useRef<View | null>(null);
+  const statusTrigger = useRef<View | null>(null);
   const appearanceTrigger = useRef<View | null>(null), menu = useRef<View | null>(null);
   const fallbackView = useMemo(() => projectView(model, null), [model]);
   const view = suppliedView ?? fallbackView;
@@ -255,7 +261,7 @@ export function OverviewHeader({
       .some(value => value?.toLocaleLowerCase().includes(query)));
   }, [filterChoices, filterSearch]);
   const triggerFor = (target: OpenMenu) => target === "host" ? hostTrigger
-    : target === "filter" ? filterTrigger : appearanceTrigger;
+    : target === "filter" ? filterTrigger : target === "status" ? statusTrigger : appearanceTrigger;
   const focusTrigger = (target: OpenMenu) => {
     const node = asWebNode(triggerFor(target).current);
     node?.focus?.();
@@ -388,7 +394,7 @@ export function OverviewHeader({
           accessibilityLabel={`Theme ${option.label}`} aria-checked={appearance.theme === option.value}
           accessibilityState={{ checked: appearance.theme === option.value, disabled: appearanceDisabled }}
           disabled={appearanceDisabled} onPress={() => onAppearanceTheme?.(option.value)}
-          style={[styles.appearanceOption, { minWidth: 44, minHeight: compact ? 44 : 36,
+          style={[styles.appearanceOption, { minWidth: 44, minHeight: 44,
             borderColor: appearance.theme === option.value ? selection : theme.border,
             backgroundColor: appearance.theme === option.value ? selection : "transparent" }]}>
           <Text style={{ color: appearance.theme === option.value ? theme.background : theme.foreground, fontSize: 12, fontWeight: appearance.theme === option.value ? "600" : "400" }}>{option.label}</Text>
@@ -401,7 +407,7 @@ export function OverviewHeader({
           accessibilityLabel={`Background ${option.label}`} aria-checked={appearance.background === option.value}
           accessibilityState={{ checked: appearance.background === option.value, disabled: appearanceDisabled }}
           disabled={appearanceDisabled} onPress={() => onAppearanceBackground?.(option.value)}
-          style={[styles.appearanceOption, { minWidth: 44, minHeight: compact ? 44 : 36,
+          style={[styles.appearanceOption, { minWidth: 44, minHeight: 44,
             borderColor: appearance.background === option.value ? selection : theme.border,
             backgroundColor: appearance.background === option.value ? selection : "transparent" }]}>
           <Text style={{ color: appearance.background === option.value ? theme.background : theme.foreground, fontSize: 12, fontWeight: appearance.background === option.value ? "600" : "400" }}>{option.label}</Text>
@@ -415,18 +421,18 @@ export function OverviewHeader({
         <Text style={{ color: theme.waiting, fontSize: 12 }}>Reload</Text>
       </Pressable> : null}
     </View>
-    {appearanceError ? <Text accessibilityLiveRegion="polite" style={{ color: theme.waiting, fontSize: 11, lineHeight: 15 }}>{appearanceError}</Text>
-      : appearanceDisabled ? <Text style={{ color: theme.muted, fontSize: 11, lineHeight: 15 }}>Loading or saving appearance…</Text> : null}
+    {appearanceError ? <Text accessibilityLiveRegion="polite" style={{ color: theme.waiting, fontSize: 12, lineHeight: 15 }}>{appearanceError}</Text>
+      : appearanceDisabled ? <Text style={{ color: theme.muted, fontSize: 12, lineHeight: 15 }}>Loading or saving appearance…</Text> : null}
   </View> : null;
 
   const hostRows = [
     <MenuChoice key="all" theme={theme} compact={compact} testID="overview-host-option-all" label="All hosts"
-      selected={!presentation.hostFilter} onPress={() => chooseHost(null)} />,
+      role="radio" checked={!presentation.hostFilter} onPress={() => chooseHost(null)} />,
     ...hostChoices.map(choice => {
       const state = model.hosts.find(host => host.id === choice.id);
       return <MenuChoice key={choice.id} theme={theme} compact={compact} testID={`overview-host-option-${choice.id}`}
         label={choice.label} detail={state ? hostStatus(state, choice) : choice.status}
-        selected={presentation.hostFilter === choice.id} onPress={() => chooseHost(choice.id)} />;
+        role="radio" checked={presentation.hostFilter === choice.id} onPress={() => chooseHost(choice.id)} />;
     }),
   ];
   const filterRowElements = useMemo(() => {
@@ -462,7 +468,7 @@ export function OverviewHeader({
       placeholder="Search projects" placeholderTextColor={theme.muted} accessibilityLabel="Search projects"
       autoFocus={!compact} style={[styles.filterSearch, { color: theme.foreground, borderColor: theme.border, backgroundColor: theme.background }]} />
     <Text testID="overview-project-filter-draft-count" accessibilityLiveRegion="polite"
-      style={{ color: theme.muted, fontSize: 11, paddingHorizontal: 8, paddingBottom: 6 }}>
+      style={{ color: theme.muted, fontSize: 12, paddingHorizontal: 8, paddingBottom: 6 }}>
       {filterAutomatic ? `All ${filterChoices.length} selected` : `${filterDraft.size} selected`}{logicalGroups.length ? " · host projects / Unassigned areas" : ""}
     </Text>
     <ScrollView style={styles.filterScroll} keyboardShouldPersistTaps="handled">
@@ -470,12 +476,12 @@ export function OverviewHeader({
         : <Text style={{ color: theme.muted, fontSize: 12, padding: 8 }}>No matching projects</Text>}
     </ScrollView>
     {unavailableCount ? <View style={styles.filterStatus}>
-      <Text testID="overview-project-filter-unavailable" style={{ color: theme.waiting, fontSize: 11 }}>
+      <Text testID="overview-project-filter-unavailable" style={{ color: theme.waiting, fontSize: 12 }}>
         {unavailableCount} unavailable {unavailableCount === 1 ? "project" : "projects"}
       </Text>
       <Pressable testID="overview-project-filter-remove-unavailable" accessibilityRole="button" accessibilityLabel="Remove unavailable projects from this filter"
         onPress={removeUnavailableFromDraft} style={styles.filterAction}>
-        <Text style={{ color: selection, fontSize: 11, fontWeight: "600" }}>Remove</Text>
+        <Text style={{ color: selection, fontSize: 12, fontWeight: "600" }}>Remove</Text>
       </Pressable>
     </View> : null}
     <View style={[styles.filterFooter, { borderTopColor: theme.border }]}>
@@ -493,9 +499,21 @@ export function OverviewHeader({
     </View>
   </View>;
 
+  const statusLabel = statusOptions.find(option => option.value === presentation.taskFilter)?.label ?? "All";
+  const statusRows = statusOptions.map(option => <MenuChoice key={option.value} theme={theme} compact={compact}
+    testID={`overview-status-filter:${option.value}`} label={option.label} role="radio"
+    checked={presentation.taskFilter === option.value} onPress={() => {
+      onTaskFilter?.(option.value); closeMenu(true);
+    }} />);
+
   return <View testID="overview-header" style={[styles.header, { borderBottomColor: theme.border, paddingHorizontal: compact ? 10 : 16 }]}>
     <View style={[styles.toolbar, compact ? styles.compactToolbar : null, { minHeight: compact ? 44 : 40 }]}>
-      {scope || presentation.history?.length ? <ToolbarButton theme={theme} compact={compact} testID="overview-back" label="Back" icon="ChevronLeft" onPress={onBack} /> : null}
+      {onMode ? <View accessibilityLabel="View" style={styles.viewControls}>
+        <ToolbarButton theme={theme} compact={compact} testID="overview-view-graph" label="Graph" icon="Network" text="Graph"
+          active={presentation.mode === "spatial"} onPress={() => onMode("spatial")} />
+        <ToolbarButton theme={theme} compact={compact} testID="overview-view-cards" label="Cards" icon="LayoutGrid" text="Cards"
+          active={presentation.mode === "overview"} onPress={() => onMode("overview")} />
+      </View> : null}
       <View style={styles.dropdownAnchor}>
         <ToolbarButton ref={hostTrigger} theme={theme} compact={compact} testID="overview-host-filter" label={`Host: ${hostTriggerLabel}${hostIssues.length ? `. ${hostIssues.map(issue => `${issue.label} ${issue.status}`).join(", ")}` : ""}`}
           icon="Server" text={hostTriggerLabel} trailingIcon="ChevronDown" maxWidth={compact ? 96 : 220}
@@ -511,8 +529,12 @@ export function OverviewHeader({
           maxWidth={compact ? 96 : 190} active={openMenu === "filter"} onPress={openFilter} />
         {!compact && openMenu === "filter" ? filterPanel : null}
       </View>
-      {scope ? <View testID="overview-scope-breadcrumb" style={[styles.scopeBreadcrumb, compact ? styles.compactBreadcrumb : null]}>
-        <Text testID="overview-scope-title" numberOfLines={1} ellipsizeMode="tail" style={[styles.breadcrumb, { color: theme.foreground }]}>{projectLabel}</Text>
+      {presentation.mode === "overview" && onTaskFilter ? <View style={styles.dropdownAnchor}>
+        <ToolbarButton ref={statusTrigger} theme={theme} compact={compact} testID="overview-status-filter"
+          label={`Status: ${statusLabel}`} icon="ListFilter" text={`Status: ${statusLabel}`} trailingIcon="ChevronDown"
+          active={openMenu === "status" || presentation.taskFilter !== "all"} onPress={() => setOpenMenu(open => open === "status" ? null : "status")} />
+        {!compact && openMenu === "status" ? <View ref={menu} testID="overview-status-filter-menu"
+          style={[styles.menuPanel, { borderColor: theme.border, backgroundColor: theme.surface }]}>{statusRows}</View> : null}
       </View> : null}
       {compact ? null : <View style={styles.spacer} />}
       <View style={[styles.toolbarActions, compact ? styles.compactActions : null]}>
@@ -529,14 +551,14 @@ export function OverviewHeader({
           text={compact ? undefined : fullscreen.active ? "Exit" : "Fullscreen"} active={fullscreen.active} onPress={fullscreen.toggle} /> : null}
       </View>
     </View>
-    {onMode ? <View style={[styles.metaRow, { gap: 8 }]}>
-      <ToolbarButton theme={theme} compact={compact} testID="overview-view-switch" label={presentation.mode === "spatial" ? "Switch to readable Overview" : "Switch to Spatial view"}
-        icon="LayoutGrid" text={presentation.mode === "spatial" ? "Overview" : "Spatial"} onPress={() => onMode(presentation.mode === "spatial" ? "overview" : "spatial")} />
-      {onFind ? <ToolbarButton theme={theme} compact={compact} testID="overview-find" label="Find projects, workspaces and agents" icon="Search" text="Find" onPress={onFind} /> : null}
-      {scope && onFleet ? <ToolbarButton theme={theme} compact={compact} testID="overview-fleet" label="Fleet" icon="Home" text="Fleet" onPress={onFleet} /> : null}
+    {scope || presentation.history.length ? <View style={[styles.metaRow, { gap: 4 }]}>
+      <ToolbarButton theme={theme} compact={compact} testID="overview-back" label="Back" icon="ChevronLeft" onPress={onBack} />
+      {scope && onProjects ? <ToolbarButton theme={theme} compact={compact} testID="overview-projects" label="Projects" icon="Folder" text="Projects" onPress={onProjects} /> : null}
       {scope?.kind === "workspace" ? <ToolbarButton theme={theme} compact={compact} testID="overview-project-ancestor" label={`Project: ${workspaceGroup?.name ?? project?.name ?? "Unassigned"}`}
-        icon="Folder" text={workspaceGroup?.name ?? project?.name ?? "Unassigned"} maxWidth={220} onPress={() => onProject(parentScope(scope, model))} /> : null}
-      <Text style={{ color: theme.muted, fontSize: 12 }}>{presentation.mode === "spatial" ? "Spatial view" : "Overview · readable work"}</Text>
+        icon="ChevronRight" text={workspaceGroup?.name ?? project?.name ?? "Unassigned"} maxWidth={compact ? 140 : 220} onPress={() => onProject(parentScope(scope, model))} /> : null}
+      {scope ? <View testID="overview-scope-breadcrumb" style={styles.scopeBreadcrumb}>
+        <Text testID="overview-scope-title" numberOfLines={2} style={[styles.breadcrumb, { color: theme.foreground }]}>{projectLabel}</Text>
+      </View> : null}
     </View> : null}
     {logicalScope ? <ScrollView testID="overview-group-coverage" style={{ flexGrow: 0, maxHeight: 76 }}>
       <Text style={[styles.counts, { color: theme.muted }]}>{compact ? memberDetails(view.model, logicalScope) : memberDetails(view.model, logicalScope).replaceAll("\n", "   •   ")}</Text>
@@ -564,6 +586,9 @@ export function OverviewHeader({
     {compact && openMenu === "filter" ? <Modal title="Filter projects" open onOpenChange={open => { if (!open) setOpenMenu(null); }}>
       <Modal.Content scrollable={false} contentContainerStyle={styles.modalContent}>{filterPanel}</Modal.Content>
     </Modal> : null}
+    {compact && openMenu === "status" ? <Modal title="Filter by status" open onOpenChange={open => { if (!open) closeMenu(true); }}>
+      <Modal.Content scrollable contentContainerStyle={styles.modalContent}>{statusRows}</Modal.Content>
+    </Modal> : null}
     {compact && openMenu === "appearance" && appearance ? <Modal title="Appearance" open onOpenChange={open => { if (!open) setOpenMenu(null); }}>
       <Modal.Content scrollable={false} contentContainerStyle={styles.modalContent}>{appearancePanel}</Modal.Content>
     </Modal> : null}
@@ -572,7 +597,8 @@ export function OverviewHeader({
 
 const styles = StyleSheet.create({
   header: { paddingTop: 4, paddingBottom: 5, gap: 3, borderBottomWidth: 1, zIndex: 30 },
-  toolbar: { flexDirection: "row", alignItems: "center", columnGap: 6, zIndex: 2 },
+  toolbar: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6, zIndex: 2 },
+  viewControls: { flexDirection: "row", gap: 2 },
   // Compact context and actions wrap as whole rows; the action cluster stays
   // together so every 44px control remains reachable at phone widths.
   compactToolbar: { flexWrap: "wrap", rowGap: 3 },
@@ -587,7 +613,7 @@ const styles = StyleSheet.create({
   compactBreadcrumb: { maxWidth: 96 },
   spacer: { flex: 1, minWidth: 4 },
   metaRow: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", columnGap: 10, rowGap: 1, paddingHorizontal: 2 },
-  breadcrumb: { fontSize: 12, lineHeight: 17, flexShrink: 1, maxWidth: "100%" },
+  breadcrumb: { fontSize: 14, lineHeight: 20, flexShrink: 1, maxWidth: "100%" },
   counts: { fontSize: 12, lineHeight: 17 },
   status: { fontSize: 12, lineHeight: 17 },
   unavailable: { minHeight: 28, justifyContent: "center" },
@@ -612,7 +638,7 @@ const styles = StyleSheet.create({
   modalAppearance: { padding: 2, gap: 9 },
   modalContent: { paddingVertical: 4, gap: 1 },
   appearanceGroup: { gap: 5 },
-  appearanceLabel: { fontSize: 9, fontWeight: "600", letterSpacing: 0.7 },
+  appearanceLabel: { fontSize: 12, fontWeight: "600", letterSpacing: 0.3 },
   appearanceOptions: { flexDirection: "row", flexWrap: "wrap", gap: 6 },
   appearanceOption: { paddingHorizontal: 12, borderWidth: 1, borderRadius: 10, alignItems: "center", justifyContent: "center" },
   appearanceFooter: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 },

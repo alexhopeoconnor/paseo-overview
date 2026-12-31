@@ -1,33 +1,18 @@
 import type { ReturnPoint } from "../../shared/presentation";
 
-/** Browser-local input only; no global shortcuts or host focus manipulation. */
-function editableTarget(target: EventTarget | null): boolean {
-  const element = target as HTMLElement | null;
-  return !!element?.closest?.("input,textarea,select,[contenteditable='true'],[role='textbox'],[role='searchbox']");
-}
-
-function modalTarget(target: EventTarget | null): boolean {
-  const element = target as HTMLElement | null;
-  return !!element?.closest?.("[role='dialog'],[aria-modal='true']");
-}
-
 function scopedElement(root: HTMLElement, id: string): HTMLElement | null {
   if (root.id === id) return root;
   for (const element of root.querySelectorAll<HTMLElement>("[id]")) if (element.id === id) return element;
   return null;
 }
 
-export function mountNavigation(rootValue: unknown, callbacks: { escape(): void; find(): void }): () => void {
+export function mountNavigation(rootValue: unknown, callbacks: { escape(): void }): () => void {
   const root = rootValue as HTMLElement;
   const key = (event: KeyboardEvent) => {
     if (event.defaultPrevented) return;
     if (event.key === "Escape") {
       if (root.ownerDocument.fullscreenElement) return;
       event.preventDefault(); event.stopPropagation(); callbacks.escape();
-    } else if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
-      // Optional shortcut: keep Escape/modal/menu precedence and editable input behavior.
-      if (editableTarget(event.target) || modalTarget(event.target)) return;
-      event.preventDefault(); callbacks.find();
     }
   };
   root.addEventListener("keydown", key);

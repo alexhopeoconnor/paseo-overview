@@ -4,14 +4,14 @@ import type { ReturnPoint } from "../shared/presentation";
 
 declare const require: (path: string) => unknown;
 interface NavigationModule {
-  mountNavigation(root: unknown, callbacks: { escape(): void; find(): void }): () => void;
+  mountNavigation(root: unknown, callbacks: { escape(): void }): () => void;
   captureReturnPoint(root: unknown): Omit<ReturnPoint, "location">;
   focusElement(root: unknown, id: string): boolean;
   focusInspector(root: unknown): void;
   restoreListAnchor(root: unknown, anchor: ReturnPoint["listAnchor"]): void;
 }
 const navigationModule = () => require("./scene/navigation") as NavigationModule;
-export function mountOverviewNavigation(root: unknown, callbacks: { escape(): void; find(): void }): (() => void) | undefined {
+export function mountOverviewNavigation(root: unknown, callbacks: { escape(): void }): (() => void) | undefined {
   if (Platform.OS === "web" && root) return navigationModule().mountNavigation(root, callbacks);
 }
 export function captureOverviewReturnPoint(root: unknown): Omit<ReturnPoint, "location"> {
@@ -38,12 +38,12 @@ export function mountGraphFullscreen(root: unknown, changed: (active: boolean) =
   return module.createGraphFullscreen(root, changed);
 }
 
-export function mountFloatingCard(parent: unknown, card: unknown, onDismiss: () => void): FloatingCardPositioner | null {
+export function mountFloatingCard(parent: unknown, card: unknown, onDismiss: () => void, onReady?: () => void): FloatingCardPositioner | null {
   if (Platform.OS !== "web" || !parent || !card) return null;
   const floating = require("./scene/floating") as {
-    createFloatingCardPositioner(parent: unknown, card: unknown, options?: { onDismiss(): void }): FloatingCardPositioner;
+    createFloatingCardPositioner(parent: unknown, card: unknown, options?: { onDismiss(): void; onReady?: () => void }): FloatingCardPositioner;
   };
-  return floating.createFloatingCardPositioner(parent, card, { onDismiss });
+  return floating.createFloatingCardPositioner(parent, card, { onDismiss, onReady });
 }
 
 /** This conditional require is intentional: Hermes must not initialise Three or DOM code. */

@@ -2,8 +2,8 @@ import type { OverviewTheme } from "../shared/renderer";
 
 /** Logical CSS/DIP sizes, shared by geometry and presentation on both platforms. */
 export const nodeAppearance = {
-  agent: { size: 32, cornerRadius: 10, emojiSize: 22 },
-  subagent: { size: 24, backingSize: 24, outerSize: 34, cornerRadius: 6, emojiSize: 17 },
+  agent: { size: 40, cornerRadius: 10, emojiSize: 28 },
+  subagent: { size: 34, backingSize: 34, outerSize: 48, cornerRadius: 7, emojiSize: 24 },
   desktopHitTarget: 32,
   phoneHitTarget: 44,
 } as const;
@@ -43,10 +43,10 @@ export interface GridPalette {
 export function gridPalette(theme: OverviewTheme): GridPalette {
   return isDarkBackground(theme.background)
     ? { line: "#507b9e", highlight: "#59c8ec", glow: "#397bb5", shade: "#010913", rim: "#7fb9dc",
-      lineOpacity: 0.18, highlightOpacity: 0.38, highlightBaseline: 0.35, highlightQuiet: 0.52,
+      lineOpacity: 0.10, highlightOpacity: 0.38, highlightBaseline: 0.35, highlightQuiet: 0.52,
       shadeOpacity: 0.4, rimOpacity: 0.2 }
     : { line: "#617f9b", highlight: "#1f6285", glow: "#5e8eb5", shade: "#3d5a78", rim: "#7ba6c7",
-      lineOpacity: 0.12, highlightOpacity: 0.45, highlightBaseline: 0.7, highlightQuiet: 0.8,
+      lineOpacity: 0.065, highlightOpacity: 0.45, highlightBaseline: 0.7, highlightQuiet: 0.8,
       shadeOpacity: 0.14, rimOpacity: 0.34 };
 }
 

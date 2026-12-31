@@ -5,13 +5,15 @@ const { spawn } = require("node:child_process");
 const { setTimeout: delay } = require("node:timers/promises");
 
 /** Exercise borrowed host APIs with the plugin installed only on the first host. */
-async function checkMultipleHosts({ page, cli, env, output, overviewUrl, directory, freePort, waitFor, DaemonClient, WebSocket, runtimeVersion, expectedOfflineErrors, onRemoteShutdown, localClient, localAgent, localProjectId, ensureSpatial }) {
+async function checkMultipleHosts({ page, cli, env, output, overviewUrl, directory, freePort, waitFor, DaemonClient, WebSocket, runtimeVersion, expectedOfflineErrors, onRemoteShutdown, localClient, localAgent, localProjectId, ensureGraph }) {
   const home = path.join(output, "remote-state");
   fs.mkdirSync(home, { mode: 0o700 });
   const listen = `127.0.0.1:${await freePort()}`;
   const remotePort = new URL(`http://${listen}`).port;
   const providerLog = path.join(output, "remote-provider-operations.jsonl");
-  const grouped = runtimeVersion === "0.21.5-workstation.6";
+  // 0.23.0 workstation supports project grouping; keep the historical .6 gate too.
+  const grouped = runtimeVersion === "0.21.5-workstation.6" || /^0\.23\.0-workstation\.\d+$/.test(runtimeVersion);
+  if (/^0\.23\.0-workstation\./.test(runtimeVersion)) assert.equal(grouped, true, "0.23 exact host grouping coverage is required");
   if (grouped) {
     // This host normally generates random local IDs. Seed just one isolated
     // project before boot to force a collision with the first daemon.
@@ -62,6 +64,15 @@ async function checkMultipleHosts({ page, cli, env, output, overviewUrl, directo
     await waitFor(() => wakeups().includes("newSession"), "remote fixture provider creation");
     await delay(1000);
     const baselineWakeups = wakeups();
+    const revealAndClick = async locator => {
+      await locator.focus();
+      await waitFor(() => locator.evaluate(element => {
+        const rect = element.getBoundingClientRect();
+        return rect.width > 0 && rect.height > 0 && rect.left >= -0.5 && rect.right <= innerWidth + 0.5
+          && rect.top >= -0.5 && rect.bottom <= innerHeight + 0.5;
+      }), "focused graph node revealed in viewport");
+      await locator.click();
+    };
     await page.goto(overviewUrl);
     await page.getByTestId("overview-screen").waitFor({ state: "visible" });
     await page.evaluate(({ serverId, listen }) => {
@@ -72,7 +83,7 @@ async function checkMultipleHosts({ page, cli, env, output, overviewUrl, directo
     }, { serverId, listen });
     await page.reload();
     await page.getByTestId("overview-screen").waitFor({ state: "visible" });
-    await ensureSpatial(page, "multi-host cold load");
+    await ensureGraph(page, "multi-host cold load");
     await waitFor(async () => await page.locator('[data-overview-kind="project"]').count() === 8, "two actual host directories in Overview");
     const displayId = `${encodeURIComponent(serverId)}:project:${encodeURIComponent(project.projectId)}`;
     const remoteAgentId = `${encodeURIComponent(serverId)}:agent:${encodeURIComponent(agent.id)}`;
@@ -127,7 +138,7 @@ async function checkMultipleHosts({ page, cli, env, output, overviewUrl, directo
       sourceAgentId: localAgent.id, sourceAgentServerId: senderHostId,
       messageId: "overview-acceptance-cross-host-contact",
     });
-    await remoteAgent.click();
+    await revealAndClick(remoteAgent);
     await waitFor(async () => await page.getByTestId("overview-recent-communication").count() > 0
       && (await page.getByTestId("overview-recent-communication").innerText()).includes(localAgent.title),
     "cross-host structured sender resolves to the local agent");
@@ -160,12 +171,12 @@ async function checkMultipleHosts({ page, cli, env, output, overviewUrl, directo
     for (let index = 0; index < hostFit.length; index++) for (const key of ["x", "y", "width", "height"])
       assert.ok(Math.abs(hostFit[index][key] - explicitFit[index][key]) < 0.5, "Host narrowing fits the settled catalogue, matching explicit project Apply");
     if (wasMoving) await page.getByTestId("overview-motion").click();
-    await remoteAgent.click();
+    await revealAndClick(remoteAgent);
     await page.getByTestId("overview-open-chat").click();
     await page.waitForURL(url => url.pathname.includes(`/h/${serverId}/`) && decodeURIComponent(url.pathname).includes(`/workspace/${workspace.workspaceId ?? workspace.workspace?.id}`));
     await page.goto(overviewUrl);
     await page.getByTestId("overview-screen").waitFor({ state: "visible" });
-    await ensureSpatial(page, "multi-host return");
+    await ensureGraph(page, "multi-host return");
     await page.getByTestId("overview-host-filter").click();
     await page.getByTestId("overview-host-option-all").click();
     await waitFor(async () => await page.locator('[data-overview-kind="project"]').count() === (grouped ? 7 : 8), "All hosts restored");
@@ -180,7 +191,7 @@ async function checkMultipleHosts({ page, cli, env, output, overviewUrl, directo
     await waitFor(async () => (await page.getByTestId("overview-host-filter").getAttribute("aria-label"))?.includes("offline") || (await page.locator("body").innerText()).toLowerCase().includes("offline"), "remote offline indicator");
     assert.equal(await page.locator('[data-overview-kind="project"]').count(), 8, "Disconnected host retains its known graph");
     await page.screenshot({ path: path.join(output, "two-hosts-offline.png") });
-    return { ok: true, liveGrouping: grouped, duplicateProjectIds: localProjectId === project.projectId, pluginInstalledOnRemote: false, projectCount: 8, remoteChatHost: serverId, passiveRemoteObservation: true, hostFilterRefit: true, explicitSpatialView: true,
+    return { ok: true, liveGrouping: grouped, duplicateProjectIds: localProjectId === project.projectId, pluginInstalledOnRemote: false, projectCount: 8, remoteChatHost: serverId, passiveRemoteObservation: true, hostFilterRefit: true, explicitGraphView: true, graphDefault: true,
       structuredCommunication: { senderHostId, recipientHostId: serverId, senderAgentId: localAgent.id, recipientAgentId: agent.id }, expectedOfflineErrors };
   } finally { await stop(); }
 }
