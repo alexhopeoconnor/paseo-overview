@@ -252,6 +252,48 @@ async function captureAnchor(page) {
     results.orphan.virtualization = { total: 1001, initialOrphanDomCount, endOrphanDomCount, endReached: true };
     await page.evaluate(model => globalThis.__overviewOperations.updateModel(model), beforeOrphanStress.model);
 
+    // An unrelated offline host must not turn a known empty scope into "? agents".
+    await byId(page, 'overview-projects').click();
+    const coverageHost = initial.model.hosts[0].id;
+    const coverageProjectId = `${coverageHost}:project:coverage-empty`;
+    const coverageWorkspaceId = `${coverageHost}:workspace:coverage-empty`;
+    const coverageModel = {
+      ...initial.model, revision: initial.model.revision + 100,
+      hosts: initial.model.hosts.map(host => ({ ...host,
+        connection: host.id === coverageHost ? 'connected' : 'disconnected',
+        freshness: host.id === coverageHost ? 'current' : 'stale',
+        readiness: { projects: true, workspaces: true, agents: true },
+      })),
+      projects: [{ id: coverageProjectId, hostId: coverageHost, projectId: 'coverage-empty',
+        name: 'Current empty project', groupingKnown: true, workspaceIds: [coverageWorkspaceId] }],
+      workspaces: [{ id: coverageWorkspaceId, hostId: coverageHost, projectId: 'coverage-empty',
+        projectDisplayId: coverageProjectId, name: 'Current empty workspace',
+        projectName: 'Current empty project', agentIds: [] }],
+      nodes: [], edges: [], events: [], recentCommunications: [],
+    };
+    await page.evaluate(model => globalThis.__overviewOperations.updateModel(model), coverageModel);
+    await byId(page, `overview-project-card:${coverageProjectId}`).click();
+    await byId(page, `overview-workspace-card:${coverageWorkspaceId}`).click();
+    await settle(page);
+    const currentEmptyCount = (await byId(page, 'overview-scope-counts').textContent()).trim();
+    assert.equal(currentEmptyCount, '0 agents', 'workspace totals use its owning host coverage');
+    await page.screenshot({ path: path.join(output, 'current-empty-workspace.png') });
+    results.screenshots.push('current-empty-workspace.png');
+    await page.evaluate(hostId => globalThis.__overviewOperations.disconnectHost(hostId), coverageHost);
+    await settle(page);
+    const unavailableCount = (await byId(page, 'overview-scope-counts').textContent()).trim();
+    assert.equal(unavailableCount, '? agents', 'the owning host becoming unavailable retains uncertainty');
+    await page.evaluate(model => globalThis.__overviewOperations.updateModel(model), {
+      ...coverageModel, revision: coverageModel.revision + 1, projects: [],
+      workspaces: coverageModel.workspaces.map(workspace => ({ ...workspace, projectId: null, projectDisplayId: null })),
+    });
+    await byId(page, 'overview-projects').click();
+    await byId(page, `overview-project-card:${coverageHost}:unassigned`).click();
+    await settle(page);
+    const unassignedCount = (await byId(page, 'overview-scope-counts').textContent()).trim();
+    assert.equal(unassignedCount, '0 agents', 'Unassigned totals use its owning host coverage');
+    results.scopeCoverage = { currentEmptyCount, unavailableCount, unassignedCount };
+
     const final = await snapshot(page);
     assert.equal(final.observerInstances, initial.observerInstances, 'Cards navigation creates no extra observer');
     assert.equal(final.settingsCalls.filter(call => call.method === 'save').length, 0, 'Cards navigation writes no settings');

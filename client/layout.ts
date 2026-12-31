@@ -4,8 +4,8 @@ import type { OverviewFocus } from "../shared/renderer";
 import { unassignedScopeId } from "../shared/presentation";
 import { inactiveGroups, type CollapseOptions, type InactiveGroup } from "./collapse";
 import { agentRole, type AgentRole } from "./identity";
-import { boundaryPoint, distance, inflateRect, rectsOverlap, segmentIntersectsRect, translateRect, unionRects, type Point, type Rect } from "./geometry";
-import { findOwnershipCrossings, findUnrelatedNodeIntersections, routeDelegation, routeOwnership, routedEdge, type RoutedEdge } from "./routing";
+import { distance, inflateRect, rectsOverlap, translateRect, unionRects, type Point, type Rect } from "./geometry";
+import { routeDelegation, routedEdge, type RoutedEdge } from "./routing";
 import { collapseControlMetrics, graphMetrics, nodeFootprint, type LayoutNodeKind } from "./scene/metrics";
 
 export type { Point, Rect } from "./geometry";
@@ -94,34 +94,6 @@ function positioned(definition: Definition, position: Point, reservedControl?: R
     ...(metric.labelBounds ? { labelBounds: translateRect(metric.labelBounds, position) } : {}) };
 }
 
-/** Keep the collapse affordance in a gap, rather than blocking a child's route. */
-function positionControls(nodes: readonly PositionedNode[], parents: ReadonlyMap<string, string>): PositionedNode[] {
-  const byId = new Map(nodes.map(node => [node.id, node]));
-  return nodes.map(node => {
-    if (!node.controlBounds) return node;
-    const incident = [...parents].flatMap(([child, parent]) => parent === node.id ? [byId.get(child)!]
-      : child === node.id ? [byId.get(parent)!] : []).filter(Boolean);
-    const angles = incident.map(other => Math.atan2(other.position.y - node.position.y, other.position.x - node.position.x))
-      .map(angle => (angle + Math.PI * 2) % (Math.PI * 2)).sort((a, b) => a - b);
-    const gaps = angles.map((start, index) => {
-      const end = angles[(index + 1) % angles.length]! + (index === angles.length - 1 ? Math.PI * 2 : 0);
-      return { angle: (start + end) / 2, gap: end - start };
-    }).sort((a, b) => b.gap - a.gap);
-    const candidates = gaps.map(({ angle }) => {
-      const x = Math.cos(angle), y = Math.sin(angle), { width, height } = node.controlBounds!;
-      const radius = Math.abs(x) * (node.body.width + width) / 2 + Math.abs(y) * (node.body.height + height) / 2 + 8;
-      return { x: node.position.x + x * radius - width / 2, y: node.position.y + y * radius - height / 2, width, height };
-    });
-    const controlBounds = candidates.find(candidate => {
-      const obstacle = inflateRect(candidate, 3);
-      return !incident.some(other => segmentIntersectsRect(boundaryPoint(node.body, other.position, 2),
-        boundaryPoint(other.body, node.position, 2), obstacle)) &&
-        !nodes.some(other => other.id !== node.id && nodeCollisionBounds(other).some(bounds => rectsOverlap(candidate, bounds, 3)));
-    }) ?? candidates[0] ?? node.controlBounds;
-    const base = translateRect(nodeFootprint(node.kind, node.role).bounds, node.position);
-    return { ...node, controlBounds, bounds: unionRects([base, controlBounds]) };
-  });
-}
 function projectDefinitions(model: OverviewModel): ProjectDefinition[] {
   const agents = new Map(model.nodes.map(node => [node.id, node]));
   const projects: ProjectDefinition[] = model.projects.map(project => ({

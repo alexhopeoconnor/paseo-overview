@@ -131,7 +131,6 @@ import { createOverviewRenderer } from "../client/scene/renderer";
 import { focusElement, mountNavigation, restoreListAnchor } from "../client/scene/navigation";
 import type { OverviewModel, OverviewNode } from "../shared/model";
 import type { OverviewTheme } from "../shared/renderer";
-import { DEFAULT_APPEARANCE } from "../shared/settings";
 
 const theme: OverviewTheme = {
   background: "#ffffff", surface: "#ffffff", foreground: "#111111", muted: "#777777",

@@ -30,7 +30,9 @@ The focused runners are:
   controls, Status filtering at project/workspace/workspace-row scope with totals
   retained, host-qualified rows, inspector/list retention, selected-excluded state
   and Clear, exact-host Open chat, keyboard rows, Graph/Cards list restoration, Back
-  focus and passive observer/settings behavior. Writes `cards-results.json`.
+  focus and passive observer/settings behavior. It also verifies that focused
+  workspace/Unassigned counts use the owning host's coverage, including confirmed
+  empty versus unavailable hosts. Writes `cards-results.json`.
 - `graph-screen.cjs`: fresh-default main-graph screen proof. It asks `operations.cjs`
   for `BUILD_ONLY=1 KEEP_BUNDLES=1`, serves the bundle on loopback and uses an isolated
   Chromium profile plus a task-only MV3 extension with `chrome.tabs.setZoom/getZoom`.
@@ -687,7 +689,8 @@ pixels. Timing and invocation-count runs were separate.
 | Resize round trip through two frames     |                      3,183 |                       800 |
 
 These are medians of two measured samples after warm-up. A separate single
-navigation reached the first hit-testable group in 2,444 versus 1,407 ms, with
+navigation, measured by `acceptance/firefox-navigation-run.py`, reached the first
+hit-testable group in 2,444 versus 1,407 ms, with
 the same 164 rendered IDs and group. Its largest animation-frame gap fell from
 2,029 to 908 ms. A real pointer click then focused and expanded the group.
 These small samples leave live workload variation and tail latency open.

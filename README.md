@@ -13,8 +13,9 @@ subagents. **Graph** and **Cards** are adjacent toolbar controls with a visible,
 accessible selected state; switching keeps scope, selection and graph camera, adds no Back
 history step and is remembered only in the client session. **Cards** is the
 secondary full-width project and workspace view with its own **Status** filter and
-agent inspector. Inspecting or opening a result preserves unread state and offers
-the correct-host chat destination. Overview adds no plugin search surface or
+agent inspector. Inspecting a result preserves unread state and offers
+the correct-host chat destination. Explicitly opening chat uses Paseo's normal chat
+behavior. Overview adds no plugin search surface or
 keyboard shortcut; Paseo's own search and shortcuts remain available. See
 [the interaction guide](OVERVIEW.md) for navigation, coverage and keyboard behavior.
 
@@ -23,8 +24,9 @@ only, with a bounded 20-entry return history and no settings migration.
 
 **All hosts** and **All projects** are the defaults. The host selector chooses
 all configured hosts or one host. The project selector is a separate multi-select
-filter: search the complete catalogue, check projects, then **Apply** once to fit
-that set into the graph. **Cancel**, Escape and outside dismissal discard the
+filter: search the complete catalogue, check projects, then **Apply** once to show
+that set at a readable graph scale. **Fit all** is a separate orientation action.
+**Cancel**, Escape and outside dismissal discard the
 draft. **Show all** includes every project, including ones discovered later;
 unchecking every project and applying shows **No projects selected**.
 
@@ -51,6 +53,8 @@ The project count includes each logical root once plus each ungrouped project.
 hosts. Each workspace, agent and native subagent contributes once to its own
 total. Offline and stale hosts retain last-known data. Loading and partial
 coverage are identified, with `?` when a zero cannot be confirmed.
+Focused workspace and Unassigned totals use their owning host's coverage; an
+unrelated offline host does not change a confirmed zero into `?`.
 
 The picker group checkbox toggles exact member project IDs and shows mixed
 selection. Search narrows the rows; a group checkbox still toggles all its known

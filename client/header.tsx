@@ -208,9 +208,11 @@ export function OverviewHeader({
   const filterLabel = `Projects: ${filterCount}${logicalGroups.length && presentation.projectFilter !== null && presentation.projectFilter.length ? " copies" : ""}`;
   const visibleCount = view.model.projects.length - visibleGroups.reduce((sum, group) => sum + group.members.length - 1, 0);
   const totalCount = model.projects.length - logicalGroups.reduce((sum, group) => sum + group.projectIds.length - 1, 0);
+  const scopeHostId = scopedProject?.hostId ?? workspace?.hostId
+    ?? (scope?.kind === "unassigned" ? unassignedProjectHost(scope.id) : undefined);
   const incomplete = presentation.projectFilter?.length !== 0 && (logicalScope
     ? logicalScope.members.some(member => !isHostAuthoritative(model, member.hostId))
-    : scopedProject ? !isHostAuthoritative(model, scopedProject.hostId)
+    : scopeHostId ? !isHostAuthoritative(model, scopeHostId)
       : model.hosts.some(host => !isHostAuthoritative(model, host.id)));
   const known = (value: number): number | "?" => incomplete && !value ? "?" : value;
   const projectCount = (presentation.projectFilter === null

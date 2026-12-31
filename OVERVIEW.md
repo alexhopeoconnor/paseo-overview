@@ -28,6 +28,8 @@ count selected member records. Workspaces, managed agents and native subagents c
 once each before any visual folding. Known states and incomplete or last-known
 coverage remain visible, with `?` where zero cannot be confirmed. Offline and stale
 hosts retain last-known data.
+Focused workspace and Unassigned totals use their owning host's coverage. An
+unrelated offline host does not turn a confirmed zero into `?`.
 
 Applying a changed project filter returns to the selected set's view. An agent
 selection is retained while visible, and group expansion preferences survive.
